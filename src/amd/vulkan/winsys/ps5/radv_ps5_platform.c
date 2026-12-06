@@ -334,6 +334,51 @@ radv_ps5_memory_available_bytes(void)
 }
 
 static bool radv_ps5_memory_alloc_chunked(uint64_t bytes, uint64_t alignment, struct radv_ps5_memory *out);
+static bool radv_ps5_memory_alloc_small(uint64_t bytes, uint64_t alignment, uint64_t piece_cap,
+                                        struct radv_ps5_memory *out);
+
+/* The buffers made of pieces, for the title to read (RADV's stderr does not reach its log on the console): [0] made so
+ * far, [1] pieces live, [2] bytes live, [3] of [0], those made of pieces under 2 MiB, [4] asked of pieces and not
+ * made. */
+uint64_t radv_ps5_pieces_stat[5];
+
+static void
+radv_ps5_pieces_counted(int64_t buffers, int64_t pieces, int64_t bytes)
+{
+   if (buffers > 0)
+      __atomic_add_fetch(&radv_ps5_pieces_stat[0], (uint64_t)buffers, __ATOMIC_RELAXED);
+   __atomic_add_fetch(&radv_ps5_pieces_stat[1], (uint64_t)pieces, __ATOMIC_RELAXED);
+   __atomic_add_fetch(&radv_ps5_pieces_stat[2], (uint64_t)bytes, __ATOMIC_RELAXED);
+}
+
+/* RADV_PS5_SMALL_PIECES=0: no pieces under 2 MiB, as before them. */
+static bool
+radv_ps5_small_pieces(void)
+{
+   static int on = -1;
+   if (on < 0) {
+      const char *e = getenv("RADV_PS5_SMALL_PIECES");
+      on = !(e && *e == '0');
+   }
+   return on;
+}
+
+/* RADV_PS5_PIECES_TEST=<n>: every n-th buffer outside the window is made of pieces of at most
+ * RADV_PS5_PIECES_TEST_KIB (256) KiB whatever the pool has free, which runs the pieces without a session long enough
+ * to leave the pool in them. The piece size for this buffer, or 0. */
+static uint64_t
+radv_ps5_pieces_test(void)
+{
+   static int every = -1;
+   static uint64_t cap;
+   static uint32_t asked;
+   if (every < 0) {
+      const char *n = getenv("RADV_PS5_PIECES_TEST"), *k = getenv("RADV_PS5_PIECES_TEST_KIB");
+      cap = (uint64_t)(k && atoi(k) > 0 ? atoi(k) : 256) << 10;
+      every = n && atoi(n) > 0 ? atoi(n) : 0;
+   }
+   return every && p_atomic_inc_return(&asked) % (uint32_t)every == 0 ? cap : 0;
+}
 
 bool
 radv_ps5_memory_alloc(uint64_t bytes, uint64_t alignment, bool window32, struct radv_ps5_memory *out)
@@ -346,9 +391,21 @@ radv_ps5_memory_alloc(uint64_t bytes, uint64_t alignment, bool window32, struct 
    alignment = util_next_power_of_two64(alignment);
 
    int64_t physical = -1;
+   const uint64_t test_piece = window32 ? 0 : radv_ps5_pieces_test();
+   if (test_piece && radv_ps5_memory_alloc_small(bytes, alignment, test_piece, out))
+      return true;
    if (sceKernelAllocateDirectMemory(0, sceKernelGetDirectMemorySize(), bytes, alignment,
-                                     RADV_PS5_DIRECT_TYPE, &physical) != 0)
-      return !window32 && bytes > RADV_PS5_LARGE_BYTES && radv_ps5_memory_alloc_chunked(bytes, alignment, out);
+                                     RADV_PS5_DIRECT_TYPE, &physical) != 0) {
+      /* No single free range: pieces of 2 MiB first (one page table each, as a whole buffer pays), then smaller. */
+      if (window32)
+         return false;
+      if (bytes > RADV_PS5_LARGE_BYTES && radv_ps5_memory_alloc_chunked(bytes, alignment, out))
+         return true;
+      if (radv_ps5_small_pieces() && radv_ps5_memory_alloc_small(bytes, alignment, UINT64_MAX, out))
+         return true;
+      __atomic_add_fetch(&radv_ps5_pieces_stat[4], 1, __ATOMIC_RELAXED);
+      return false;
+   }
 
    /* A window buffer goes where the kernel puts a mapping it is given no
     * address for, which is the window (PS5_Vulkan R86); anything else goes in
@@ -661,9 +718,101 @@ radv_ps5_memory_alloc_chunked(uint64_t bytes, uint64_t alignment, struct radv_ps
       return false;
    }
 
+   radv_ps5_pieces_counted(1, count, (int64_t)bytes);
    static uint32_t reported;
    if (p_atomic_inc_return(&reported) <= 16)
       fprintf(stderr, "radv/ps5: %" PRIu64 " MiB in %u pieces (no single free range)\n", bytes >> 20, count);
+   *out = (struct radv_ps5_memory){
+      .cpu = base,
+      .bytes = bytes,
+      .physical = -1,
+      .chunks = chunks,
+      .chunk_count = count,
+      .granule = granule,
+      .granules = granules,
+   };
+   return true;
+}
+
+/* A buffer the pool has no 2 MiB ranges for either is made of smaller pieces, down to 64 KiB. Late in a long session
+ * the free memory is in hundreds of ranges of about 1 MiB (Longshot on a PS5: 419 MiB free in 422 ranges, the largest
+ * 5 MiB), where radv_ps5_memory_alloc_chunked finds next to nothing, and a buffer of 2 MiB or less was not tried in
+ * pieces at all. The buffer's range is reserved first, which also shows that nothing else is mapped in it (the kernel
+ * puts the reservation elsewhere if anything is), and each piece is mapped at its place in the reservation. The largest
+ * free range is taken first, so a buffer is in as few pieces as the pool allows. The pieces are this file's chunks, so
+ * binding, mapping and freeing them is what it was. After mkwmp-ps5's device memory backed by pieces
+ * (radv-ps5-device-memory-pieces.patch, its RADV_PS5_UNIT_BACKING). piece_cap is the test's (radv_ps5_pieces_test). */
+#define RADV_PS5_PIECE_BYTES UINT64_C(0x10000)
+#define RADV_PS5_MAX_PIECES  4096u
+
+static bool
+radv_ps5_memory_alloc_small(uint64_t bytes, uint64_t alignment, uint64_t piece_cap, struct radv_ps5_memory *out)
+{
+   bytes = align64(bytes, RADV_PS5_PIECE_BYTES);
+   piece_cap = MAX2(piece_cap & ~(RADV_PS5_PIECE_BYTES - 1), RADV_PS5_PIECE_BYTES);
+   const uint32_t granules = (uint32_t)DIV_ROUND_UP(bytes, RADV_PS5_LARGE_BYTES);
+   const uint32_t granule =
+      radv_ps5_granules_take(&radv_ps5_region, granules, (uint32_t)MAX2(alignment / RADV_PS5_LARGE_BYTES, 1));
+   if (granule == UINT32_MAX)
+      return false;
+   uint8_t *const base = (uint8_t *)(uintptr_t)(RADV_PS5_REGION_BASE + (uint64_t)granule * RADV_PS5_LARGE_BYTES);
+   const uint32_t cap = (uint32_t)MIN2(bytes / RADV_PS5_PIECE_BYTES, (uint64_t)RADV_PS5_MAX_PIECES);
+   struct radv_ps5_chunk *chunks = calloc(cap, sizeof(*chunks));
+   void *reserved = base;
+   if ((uint64_t)(uintptr_t)base + bytes > RADV_PS5_GPU_ADDRESS_LIMIT || !chunks ||
+       sceKernelReserveVirtualRange(&reserved, bytes, 0, RADV_PS5_LARGE_BYTES) != 0) {
+      free(chunks);
+      radv_ps5_granules_give(&radv_ps5_region, granule, granules);
+      return false;
+   }
+   if (reserved != base) {
+      sceKernelMunmap(reserved, bytes);
+      free(chunks);
+      radv_ps5_granules_give(&radv_ps5_region, granule, granules);
+      return false;
+   }
+
+   const int64_t pool = sceKernelGetDirectMemorySize();
+   uint32_t count = 0, misses = 0;
+   uint64_t offset = 0;
+   while (offset < bytes && count < cap && misses < 4) {
+      /* The largest free range now; another thread may take it first. */
+      int64_t start = -1;
+      size_t largest = 0;
+      if (sceKernelAvailableDirectMemorySize(0, pool, RADV_PS5_PIECE_BYTES, &start, &largest) != 0)
+         break;
+      const uint64_t take =
+         MIN3(bytes - offset, (uint64_t)largest & ~(RADV_PS5_PIECE_BYTES - 1), piece_cap);
+      if (take == 0)
+         break;
+      int64_t physical = -1;
+      if (sceKernelAllocateDirectMemory(0, pool, take, RADV_PS5_PIECE_BYTES, RADV_PS5_DIRECT_TYPE, &physical) != 0) {
+         misses++;
+         continue;
+      }
+      if (!radv_ps5_map_fixed(base + offset, take, physical)) {
+         sceKernelReleaseDirectMemory(physical, take);
+         break;
+      }
+      chunks[count++] = (struct radv_ps5_chunk){.physical = physical, .offset = offset, .bytes = take};
+      offset += take;
+   }
+   if (offset < bytes) {
+      /* The pieces mapped so far and what is left of the reservation, in one. */
+      sceKernelMunmap(base, bytes);
+      for (uint32_t i = 0; i < count; i++)
+         sceKernelReleaseDirectMemory(chunks[i].physical, chunks[i].bytes);
+      free(chunks);
+      radv_ps5_granules_give(&radv_ps5_region, granule, granules);
+      return false;
+   }
+
+   radv_ps5_pieces_counted(1, count, (int64_t)bytes);
+   __atomic_add_fetch(&radv_ps5_pieces_stat[3], 1, __ATOMIC_RELAXED);
+   static uint32_t reported;
+   if (p_atomic_inc_return(&reported) <= 16)
+      fprintf(stderr, "radv/ps5: %" PRIu64 " KiB in %u pieces under 2 MiB (no free range of 2 MiB)\n", bytes >> 10,
+              count);
    *out = (struct radv_ps5_memory){
       .cpu = base,
       .bytes = bytes,
@@ -807,6 +956,7 @@ radv_ps5_memory_free(struct radv_ps5_memory *memory)
       return;
    }
    if (memory->chunks) {
+      radv_ps5_pieces_counted(0, -(int64_t)memory->chunk_count, -(int64_t)memory->bytes);
       radv_ps5_chunks_release(memory->cpu, memory->chunks, memory->chunk_count);
       radv_ps5_granules_give(&radv_ps5_region, memory->granule, memory->granules);
       *memory = (struct radv_ps5_memory){.physical = -1};
