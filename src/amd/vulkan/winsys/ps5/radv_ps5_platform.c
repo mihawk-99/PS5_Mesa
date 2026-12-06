@@ -825,6 +825,23 @@ radv_ps5_memory_alloc_small(uint64_t bytes, uint64_t alignment, uint64_t piece_c
    return true;
 }
 
+/* The reserved ranges (sparse resources), for the title to read: [0] reserved so far, [1] live, [2] bytes live, [3] the
+ * most bytes live at once, [4] mappings of the zero block made so far (2 MiB each: an entry of the process's map). */
+uint64_t radv_ps5_vrange_stat[5];
+
+static void
+radv_ps5_vrange_counted(int64_t ranges, int64_t bytes)
+{
+   if (ranges > 0)
+      __atomic_add_fetch(&radv_ps5_vrange_stat[0], 1, __ATOMIC_RELAXED);
+   __atomic_add_fetch(&radv_ps5_vrange_stat[1], (uint64_t)ranges, __ATOMIC_RELAXED);
+   const uint64_t live = __atomic_add_fetch(&radv_ps5_vrange_stat[2], (uint64_t)bytes, __ATOMIC_RELAXED);
+   uint64_t peak = __atomic_load_n(&radv_ps5_vrange_stat[3], __ATOMIC_RELAXED);
+   while (live > peak && !__atomic_compare_exchange_n(&radv_ps5_vrange_stat[3], &peak, live, true, __ATOMIC_RELAXED,
+                                                      __ATOMIC_RELAXED))
+      ;
+}
+
 bool
 radv_ps5_vrange_unbind(void *at, uint64_t bytes)
 {
@@ -835,6 +852,7 @@ radv_ps5_vrange_unbind(void *at, uint64_t bytes)
       const uint64_t piece = MIN2(bytes - done, RADV_PS5_LARGE_BYTES);
       if (!radv_ps5_map_fixed((uint8_t *)at + done, piece, zero))
          return false;
+      __atomic_add_fetch(&radv_ps5_vrange_stat[4], 1, __ATOMIC_RELAXED);
       done += piece;
    }
    return true;
@@ -885,6 +903,7 @@ radv_ps5_vrange_reserve_window(uint64_t bytes, uint64_t replay_va, struct radv_p
       return false;
    }
    *out = (struct radv_ps5_memory){.cpu = at, .bytes = span, .physical = -1};
+   radv_ps5_vrange_counted(1, (int64_t)span);
    return true;
 }
 
@@ -919,6 +938,7 @@ radv_ps5_vrange_reserve(uint64_t bytes, bool window32, bool replayable, uint64_t
       return false;
    }
    *out = (struct radv_ps5_memory){.cpu = va, .bytes = span, .physical = -1, .granule = granule, .granules = granules};
+   radv_ps5_vrange_counted(1, (int64_t)span);
    return true;
 }
 
@@ -928,6 +948,7 @@ radv_ps5_vrange_release(struct radv_ps5_memory *range)
    if (!range->cpu)
       return;
    sceKernelMunmap(range->cpu, range->bytes);
+   radv_ps5_vrange_counted(-1, -(int64_t)range->bytes);
    radv_ps5_granules_give(&radv_ps5_region, range->granule, range->granules);
    *range = (struct radv_ps5_memory){.physical = -1};
 }
