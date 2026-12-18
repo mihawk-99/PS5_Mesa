@@ -1713,7 +1713,8 @@ ac_nir_lower_ngg_nogs(nir_shader *shader, const ac_nir_lower_ngg_options *option
       b->cursor = nir_after_cf_list(&if_es_thread->then_list);
    }
 
-   ac_nir_export_position(b, state.ac->gfx_level, options->export_clipdist_mask, options->can_cull,
+   ac_nir_export_position(b, state.ac->has_ngg_fully_culled_bug ? GFX10 : state.ac->gfx_level,
+                          options->export_clipdist_mask, options->can_cull,
                           options->write_pos_to_clipvertex, !options->has_param_exports,
                           options->force_vrs, export_outputs, &state.out, NULL);
 

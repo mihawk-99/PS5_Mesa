@@ -335,6 +335,12 @@ struct radv_device {
 
    simple_mtx_t blit_queue_mtx;
 
+   /* Shared device-wide heap for radv_gs_compute (poly) draws; serialized on
+    * the graphics queue via per-CB flushes + header reset so secondary CBs do
+    * not each allocate a 64 MiB VRAM BO. */
+   simple_mtx_t gs_compute_heap_mtx;
+   struct radeon_winsys_bo *gs_compute_heap;
+
    struct radv_address_binding_tracker *addr_binding_tracker;
 
    struct radv_compiler_info compiler_info;

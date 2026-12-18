@@ -43,16 +43,24 @@ radv_gs_compute_wanted(const struct radv_compiler_info *compiler_info, const str
    if (tess && (!stages[MESA_SHADER_TESS_CTRL].nir || !stages[MESA_SHADER_TESS_EVAL].nir))
       return false;
 
-   /* A tessellated geometry shader amplifying past one NGG subgroup: NGG then
-    * splits a primitive's invocations across subgroups, which hangs with
-    * tessellation on GFX10-class hardware (where RADV takes the legacy GS
-    * this GPU does not have, radv_fill_shader_info_ngg). */
-   if (tess && gs->info.gs.invocations * gs->info.gs.vertices_out > 256)
+   /* On PS5 (GC 10.1.3, no legacy GS), simple constant-count triangle
+    * passthrough GSes run reliably on NGG, while dynamic, amplifying,
+    * multi-invocation, non-triangle, or tessellated GSes can hang GE/SPI on
+    * GC 10.1.3 NGG or exceed NGG's 256-vertex subgroup ceiling. Route all
+    * non-passthrough GSes and GS transform feedback through poly compute GS. */
+   int v_out[4] = {-1, -1, -1, -1};
+   int p_out[4] = {-1, -1, -1, -1};
+   nir_gs_count_vertices_and_primitives(gs, v_out, p_out, NULL, 4);
+   const bool simple_tri_passthrough =
+      !tess && !gs->xfb_info && gs->info.gs.invocations <= 1 &&
+      gs->info.gs.input_primitive == MESA_PRIM_TRIANGLES &&
+      gs->info.gs.output_primitive == MESA_PRIM_TRIANGLE_STRIP &&
+      gs->info.gs.vertices_out == 3 && gs->info.gs.active_stream_mask == 1 &&
+      v_out[0] == 3 && p_out[0] == 1;
+   if (!simple_tri_passthrough)
       return true;
 
-   /* Transform feedback from a geometry shader, which NGG cannot capture here
-    * (radv_gs_compute.h); every geometry shader when forced for testing. */
-   return gs->xfb_info || debug_get_bool_option("RADV_PS5_GS_COMPUTE", false);
+   return debug_get_bool_option("RADV_PS5_GS_COMPUTE", false);
 }
 
 /* The vertex shader's outputs go to memory, indexed by the invocation's place
@@ -622,6 +630,8 @@ radv_gs_compute_deferred_vs_create(struct radv_device *device, const struct radv
       if (layout->set[s].layout)
          radv_pipeline_layout_add_set(&deferred->layout, s, layout->set[s].layout);
    }
+   deferred->layout.dynamic_offset_count = layout->dynamic_offset_count;
+   deferred->layout.dynamic_shader_stages = layout->dynamic_shader_stages;
    simple_mtx_init(&deferred->lock, mtx_plain);
    util_dynarray_init(&deferred->variants, NULL);
    return deferred;
@@ -667,6 +677,10 @@ radv_gs_compute_deferred_vs_get(struct radv_device *device, struct radv_gs_compu
       stage.next_stage = MESA_SHADER_GEOMETRY;
       stage.entrypoint = "main";
       stage.key = deferred->key;
+      /* Dynamic vertex input populates d->vertex_input.bindings[] by attribute
+       * location; enable per-attribute VBO descriptors so vb_desc_usage_mask
+       * indexes the same table as radv_get_vbo_info(). */
+      stage.key.vertex_robustness1 = true;
       radv_shader_layout_init(&deferred->layout, MESA_SHADER_VERTEX, &stage.layout);
 
       struct radv_graphics_state_key gfx_state = deferred->gfx_state;

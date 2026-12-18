@@ -580,9 +580,6 @@ struct radv_cmd_buffer {
 
    struct radeon_winsys_bo *gfx9_fence_bo_tmz;
    struct radeon_winsys_bo *gfx9_eop_bug_bo_tmz;
-   /* The GPU heap of geometry shader draws run as compute whose counts live
-    * in memory (radv_gs_compute_abi.h). */
-   struct radeon_winsys_bo *gs_compute_heap;
    uint64_t gfx9_fence_va;
    uint32_t gfx9_fence_idx;
    uint64_t gfx9_eop_bug_va;

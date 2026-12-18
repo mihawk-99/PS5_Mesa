@@ -1235,9 +1235,6 @@ radv_destroy_cmd_buffer(struct vk_command_buffer *vk_cmd_buffer)
          radv_bo_destroy(device, &cmd_buffer->vk.base, cmd_buffer->gfx9_fence_bo_tmz);
       }
 
-      if (cmd_buffer->gs_compute_heap)
-         radv_bo_destroy(device, &cmd_buffer->vk.base, cmd_buffer->gs_compute_heap);
-
       if (cmd_buffer->gfx9_eop_bug_bo_tmz) {
          radv_rmv_log_command_buffer_bo_destroy(device, cmd_buffer->gfx9_eop_bug_bo_tmz);
          radv_bo_destroy(device, &cmd_buffer->vk.base, cmd_buffer->gfx9_eop_bug_bo_tmz);
@@ -3186,7 +3183,8 @@ radv_emit_hw_ngg(struct radv_cmd_buffer *cmd_buffer, const struct radv_shader *e
        *
        * Requirement: GE_CNTL.VERT_GRP_SIZE = VGT_GS_ONCHIP_CNTL.ES_VERTS_PER_SUBGRP - 5
        */
-      if (pdev->info.gfx_level == GFX10 && es_type != MESA_SHADER_TESS_EVAL && ngg_state->hw_max_esverts != 256) {
+      if ((pdev->info.gfx_level == GFX10 || pdev->info.compiler_info.has_ngg_fully_culled_bug) &&
+          es_type != MESA_SHADER_TESS_EVAL && ngg_state->hw_max_esverts != 256) {
          ge_cntl &= C_03096C_VERT_GRP_SIZE;
 
          if (ngg_state->hw_max_esverts > 5) {
@@ -10168,6 +10166,10 @@ radv_CmdExecuteCommands(VkCommandBuffer commandBuffer, uint32_t commandBufferCou
       radv_cp_dma_wait_for_idle(primary);
    }
 
+   /* Secondary CBs share device->gs_compute_heap and reset its poly_heap header;
+    * force primary to re-initialize the header if it uses gs_compute afterwards. */
+   primary->state.gs_compute_heap_ready = false;
+
    for (uint32_t i = 0; i < commandBufferCount; i++) {
       VK_FROM_HANDLE(radv_cmd_buffer, secondary, pCmdBuffers[i]);
 
@@ -11745,7 +11747,7 @@ radv_emit_draw_packets_indexed(struct radv_cmd_buffer *cmd_buffer, const struct 
       }
    } else {
       if (vertexOffset) {
-         if (pdev->info.gfx_level == GFX10) {
+         if (pdev->info.gfx_level == GFX10 || pdev->info.has_zero_index_buffer_bug) {
             /* GFX10 has a bug that consecutive draw packets with NOT_EOP must not have
              * count == 0 for the last draw that doesn't have NOT_EOP.
              */
@@ -14258,23 +14260,31 @@ static uint64_t
 radv_gs_compute_heap(struct radv_cmd_buffer *cmd_buffer)
 {
    struct radv_device *device = radv_cmd_buffer_device(cmd_buffer);
+   struct radeon_winsys_bo *heap = p_atomic_read(&device->gs_compute_heap);
 
-   if (!cmd_buffer->gs_compute_heap) {
-      VkResult result = radv_bo_create(device, &cmd_buffer->vk.base, RADV_GS_COMPUTE_HEAP_SIZE, 4096,
-                                       RADEON_DOMAIN_VRAM, RADEON_FLAG_NO_INTERPROCESS_SHARING,
-                                       RADV_BO_PRIORITY_UPLOAD_BUFFER, 0, true, &cmd_buffer->gs_compute_heap);
-      if (result != VK_SUCCESS) {
-         vk_command_buffer_set_error(&cmd_buffer->vk, result);
-         return 0;
+   if (!heap) {
+      simple_mtx_lock(&device->gs_compute_heap_mtx);
+      heap = device->gs_compute_heap;
+      if (!heap) {
+         VkResult result = radv_bo_create(device, &device->vk.base, RADV_GS_COMPUTE_HEAP_SIZE, 4096,
+                                          RADEON_DOMAIN_VRAM, RADEON_FLAG_NO_INTERPROCESS_SHARING,
+                                          RADV_BO_PRIORITY_UPLOAD_BUFFER, 0, true, &heap);
+         if (result != VK_SUCCESS) {
+            simple_mtx_unlock(&device->gs_compute_heap_mtx);
+            vk_command_buffer_set_error(&cmd_buffer->vk, result);
+            return 0;
+         }
+         p_atomic_set(&device->gs_compute_heap, heap);
       }
+      simple_mtx_unlock(&device->gs_compute_heap_mtx);
    }
 
-   const uint64_t va = radv_buffer_get_va(cmd_buffer->gs_compute_heap);
-   radv_cs_add_buffer(device->ws, cmd_buffer->cs->b, cmd_buffer->gs_compute_heap);
+   const uint64_t va = radv_buffer_get_va(heap);
+   radv_cs_add_buffer(device->ws, cmd_buffer->cs->b, heap);
 
    if (!cmd_buffer->state.gs_compute_heap_ready) {
-      cmd_buffer->state.flush_bits |=
-         RADV_CMD_FLAG_PS_PARTIAL_FLUSH | RADV_CMD_FLAG_VS_PARTIAL_FLUSH | RADV_CMD_FLAG_CS_PARTIAL_FLUSH;
+      cmd_buffer->state.flush_bits |= RADV_CMD_FLAG_PS_PARTIAL_FLUSH | RADV_CMD_FLAG_VS_PARTIAL_FLUSH |
+                                      RADV_CMD_FLAG_CS_PARTIAL_FLUSH | RADV_CMD_FLAG_WB_L2 | RADV_CMD_FLAG_INV_L2;
       radv_emit_cache_flush(cmd_buffer);
 
       const struct poly_heap header = {
@@ -14282,7 +14292,7 @@ radv_gs_compute_heap(struct radv_cmd_buffer *cmd_buffer)
          .size = RADV_GS_COMPUTE_HEAP_SIZE - RADV_GS_COMPUTE_HEAP_HEADER - RADV_GS_COMPUTE_HEAP_GUARD,
       };
       radv_write_data(cmd_buffer, V_371_MICRO_ENGINE, va, sizeof(header) / 4, (const uint32_t *)&header, false);
-      cmd_buffer->state.flush_bits |= RADV_CMD_FLAG_INV_VCACHE | RADV_CMD_FLAG_INV_SCACHE;
+      cmd_buffer->state.flush_bits |= RADV_CMD_FLAG_INV_VCACHE | RADV_CMD_FLAG_INV_SCACHE | RADV_CMD_FLAG_INV_L2;
       cmd_buffer->state.gs_compute_heap_ready = true;
    }
    return va;
@@ -14363,6 +14373,8 @@ radv_gs_compute_dispatch(struct radv_cmd_buffer *cmd_buffer, const struct radv_s
       void *vb_ptr;
       const uint64_t vb_va = radv_gs_compute_upload(
          cmd_buffer, util_bitcount(shader->info.vs.vb_desc_usage_mask) * 16, NULL, &vb_ptr);
+      if (!vb_va)
+         return;
       radv_write_vertex_descriptors(cmd_buffer, shader, vb_ptr);
       radv_emit_userdata_address(device, cs, shader, AC_UD_CS_GS_COMPUTE_VERTEX_BUFFERS, vb_va);
    }
@@ -14399,6 +14411,10 @@ radv_gs_compute_prepare(struct radv_cmd_buffer *cmd_buffer, const struct radv_gs
    /* Primitives generated and written per stream count into the command
     * buffer's counters, which queries sample. */
    const uint64_t sink = radv_gs_compute_upload(cmd_buffer, 256, NULL, NULL);
+   vp->output_buffer = sink;
+   vp->index_buffer = sink;
+   gp->count_buffer = sink;
+   gp->output_index_buffer = sink;
    const uint64_t counters = radv_gs_compute_query_counters(cmd_buffer);
    for (unsigned i = 0; i < POLY_MAX_VERTEX_STREAMS; i++) {
       gp->prims_generated_counter[i] = counters ? counters + RADV_SHADER_QUERY_PRIM_GEN_OFFSET(i) : sink;
@@ -15004,7 +15020,7 @@ radv_gs_compute_draw_view(struct radv_cmd_buffer *cmd_buffer, const struct radv_
                                                NULL, NULL);
    uint64_t rast_index_va = 0;
    if (gsc->info.shape == POLY_GS_SHAPE_DYNAMIC_INDEXED) {
-      gp.output_index_buffer = radv_gs_compute_upload(cmd_buffer, gp.draw.index_count * 4, NULL, NULL);
+      gp.output_index_buffer = radv_gs_compute_upload(cmd_buffer, MAX2(gp.draw.index_count * 4, 16), NULL, NULL);
       rast_index_va = gp.output_index_buffer;
    } else if (gsc->info.shape == POLY_GS_SHAPE_STATIC_INDEXED) {
       rast_index_va = radv_gs_compute_upload(cmd_buffer, gsc->info.max_indices, gsc->info.topology, NULL);
@@ -15016,6 +15032,10 @@ radv_gs_compute_draw_view(struct radv_cmd_buffer *cmd_buffer, const struct radv_
    block.base_instance = info->first_instance;
    block.draw_id = draw_id;
    const uint64_t draw_va = radv_gs_compute_upload(cmd_buffer, sizeof(block), &block, NULL);
+   if (!draw_va || !block.vertex_params || !block.geometry_params || !vp.output_buffer ||
+       (gp.count_buffer_stride && !gp.count_buffer) ||
+       (gsc->info.shape == POLY_GS_SHAPE_DYNAMIC_INDEXED && !gp.output_index_buffer))
+      return;
 
    const struct poly_indirect_draw rast = gp.draw;
    radv_gs_compute_run_passes(cmd_buffer, gsc, draw_va, block.geometry_params, info->count, gp.grid[0],

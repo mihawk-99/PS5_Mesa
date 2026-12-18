@@ -279,10 +279,11 @@ poly_previous_xfb_primitives(global struct poly_geometry_params *p,
        *
        * If we didn't prefix sum, there's only one element.
        */
-      uint prim_minus_1 = prefix_sum ? sub_sat(unrolled_id, 1u) : 0;
-      uint count = p->count_buffer[(prim_minus_1 * count_words) + count_index];
+      if (unrolled_id == 0)
+         return 0;
 
-      return unrolled_id == 0 ? 0 : count;
+      uint prim_minus_1 = prefix_sum ? sub_sat(unrolled_id, 1u) : 0;
+      return p->count_buffer[(prim_minus_1 * count_words) + count_index];
    }
 }
 

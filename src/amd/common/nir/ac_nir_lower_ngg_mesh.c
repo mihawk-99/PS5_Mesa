@@ -979,7 +979,8 @@ emit_ms_vertex(nir_builder *b, nir_def *index, nir_def *row, bool exports, bool 
    ms_emit_arrayed_outputs(b, index, per_vertex_outputs, s);
 
    if (exports) {
-      ac_nir_export_position(b, s->ac->gfx_level, s->options->export_clipdist_mask, false, false,
+      ac_nir_export_position(b, s->ac->has_ngg_fully_culled_bug ? GFX10 : s->ac->gfx_level,
+                             s->options->export_clipdist_mask, false, false,
                              !s->has_param_exports, false, s->per_vertex_outputs | VARYING_BIT_POS,
                              &s->out, row);
    }
@@ -1114,7 +1115,8 @@ emit_ms_part_outputs(nir_builder *b, nir_def *invocation_index, nir_def *num_vtx
          s->out.infos[VARYING_SLOT_LAYER].as_sysval_mask |= 1;
       }
 
-      ac_nir_export_position(b, s->ac->gfx_level, s->options->export_clipdist_mask, false, false,
+      ac_nir_export_position(b, s->ac->has_ngg_fully_culled_bug ? GFX10 : s->ac->gfx_level,
+                             s->options->export_clipdist_mask, false, false,
                              !s->has_param_exports, false,
                              s->per_vertex_outputs | VARYING_BIT_POS | prim_pos_outputs, &s->out, NULL);
       if (s->has_param_exports)

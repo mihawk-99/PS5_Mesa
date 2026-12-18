@@ -3038,6 +3038,15 @@ radv_graphics_pipeline_hash(const struct radv_device *device, const struct radv_
          _mesa_blake3_update(&ctx, stage->shader_blake3, sizeof(stage->shader_blake3));
          _mesa_blake3_update(&ctx, &stage->key, sizeof(stage->key));
       }
+
+      if (device->compiler_info.key.no_legacy_gs &&
+          gfx_state->stages[MESA_SHADER_GEOMETRY].stage != MESA_SHADER_NONE) {
+         /* Distinguish GS pipelines under the GC 10.1.3 compute-GS routing
+          * policy (and RADV_PS5_GS_COMPUTE override) so stale cached NGG-GS
+          * binaries never bypass radv_gs_compute_wanted(). */
+         const uint32_t gs_policy = debug_get_bool_option("RADV_PS5_GS_COMPUTE", false) ? 2u : 1u;
+         _mesa_blake3_update(&ctx, &gs_policy, sizeof(gs_policy));
+      }
    }
 
    _mesa_blake3_final(&ctx, hash);
@@ -3143,6 +3152,20 @@ radv_graphics_pipeline_compile(struct radv_graphics_pipeline *pipeline, const Vk
    radv_graphics_shaders_create(device, cache, skip_shaders_cache, pipeline->base.shaders, binaries, debug,
                                 &pipeline->base.gs_copy_shader, gs_copy_binary, &gs_copy_debug);
 
+   for (int i = 0; i < MESA_VULKAN_SHADER_STAGES; ++i) {
+      if (binaries[i] && !pipeline->base.shaders[i]) {
+         fprintf(stderr, "radv/ps5: graphics pipeline %016llx stage %d upload failed; refused, not cached\n",
+                 (unsigned long long)pipeline->base.pipeline_hash, i);
+         result = vk_error(device, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+         break;
+      }
+   }
+   if (result == VK_SUCCESS && gs_copy_binary && !pipeline->base.gs_copy_shader) {
+      fprintf(stderr, "radv/ps5: graphics pipeline %016llx gs_copy upload failed; refused, not cached\n",
+              (unsigned long long)pipeline->base.pipeline_hash);
+      result = vk_error(device, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+   }
+
    if (gs_compute.used) {
       /* Its compute shaders are not in the shaders cache: the pipeline is not
        * either. */
@@ -3170,7 +3193,7 @@ radv_graphics_pipeline_compile(struct radv_graphics_pipeline *pipeline, const Vk
       free(gs_compute.vs_nir);
    }
 
-   if (!skip_shaders_cache) {
+   if (result == VK_SUCCESS && !skip_shaders_cache) {
       radv_pipeline_cache_insert(device, cache, &pipeline->base);
    }
 

@@ -401,7 +401,8 @@ ngg_gs_emit_output(nir_builder *b, nir_def *max_num_out_vtx, nir_def *max_num_ou
 
    nir_if *if_export_vertex = nir_push_if(b, if_process_vertex->condition.ssa);
    {
-      ac_nir_export_position(b, s->ac->gfx_level, s->options->export_clipdist_mask,
+      ac_nir_export_position(b, s->ac->has_ngg_fully_culled_bug ? GFX10 : s->ac->gfx_level,
+                             s->options->export_clipdist_mask,
                              s->options->can_cull, s->options->write_pos_to_clipvertex,
                              !s->options->has_param_exports, s->options->force_vrs,
                              b->shader->info.outputs_written | VARYING_BIT_POS, &s->out, NULL);

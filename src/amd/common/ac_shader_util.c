@@ -817,8 +817,9 @@ void ac_compute_late_alloc(const struct radeon_info *info, bool ngg, bool ngg_cu
       else
          *late_alloc_wave64 = info->min_good_cu_per_sa * 4;
 
-      /* Limit LATE_ALLOC_GS to prevent a hang (hw bug) on gfx10. */
-      if (info->gfx_level == GFX10 && ngg)
+      /* Limit LATE_ALLOC_GS to prevent a hang (hw bug) on gfx10 / GC 10.1.3. */
+      const bool is_gfx10_ngg = info->gfx_level == GFX10 || info->compiler_info.has_ngg_fully_culled_bug;
+      if (is_gfx10_ngg && ngg)
          *late_alloc_wave64 = MIN2(*late_alloc_wave64, 64);
 
       /* Gfx10: CU2 & CU3 must be disabled to prevent a hw deadlock.
@@ -826,8 +827,8 @@ void ac_compute_late_alloc(const struct radeon_info *info, bool ngg, bool ngg_cu
        *
        * The deadlock is caused by late alloc, which usually increases performance.
        */
-      *cu_mask &= info->gfx_level == GFX10 ? ~BITFIELD_RANGE(2, 2) :
-                                              ~BITFIELD_RANGE(1, 1);
+      *cu_mask &= is_gfx10_ngg ? ~BITFIELD_RANGE(2, 2) :
+                                 ~BITFIELD_RANGE(1, 1);
    } else {
       if (info->min_good_cu_per_sa <= 4) {
          /* Too few available compute units per SA. Disallowing VS to run on one CU could hurt us

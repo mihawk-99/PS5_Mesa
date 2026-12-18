@@ -284,18 +284,26 @@ radv_ps5_take_gc_10_1_3_traits(struct radeon_info *info, bool compiler_compat_mo
    info->compiler_info.has_accelerated_dot_product = model.compiler_info.has_accelerated_dot_product;
    info->compiler_info.has_cs_wave_id = model.compiler_info.has_cs_wave_id;
    info->compiler_info.has_ngg_per_prim_params = model.compiler_info.has_ngg_per_prim_params;
+   info->compiler_info.has_ngg_fully_culled_bug = model.compiler_info.has_ngg_fully_culled_bug;
    info->has_ps_strict_vertex_order = model.has_ps_strict_vertex_order;
    info->has_vrs = model.has_vrs;
    info->rbplus_allowed = model.rbplus_allowed;
    info->has_rgb9e5_color_target = model.has_rgb9e5_color_target;
    info->has_htile_tc_z_clear_bug_without_stencil = model.has_htile_tc_z_clear_bug_without_stencil;
    info->has_htile_tc_z_clear_bug_with_stencil = model.has_htile_tc_z_clear_bug_with_stencil;
+   info->has_htile_stencil_mipmap_bug = model.has_htile_stencil_mipmap_bug;
+   info->has_zero_index_buffer_bug = model.has_zero_index_buffer_bug;
+   info->has_two_planes_iterate256_bug = model.has_two_planes_iterate256_bug;
+   info->has_vgt_flush_ngg_legacy_bug = model.has_vgt_flush_ngg_legacy_bug;
    info->chip_external_rev = model.chip_external_rev;
 
    assert(!info->compiler_info.has_accelerated_dot_product && !info->compiler_info.has_cs_wave_id &&
-          !info->compiler_info.has_ngg_per_prim_params && !info->has_ps_strict_vertex_order && !info->has_vrs &&
-          !info->rbplus_allowed && !info->has_rgb9e5_color_target && info->has_htile_tc_z_clear_bug_without_stencil &&
-          info->has_htile_tc_z_clear_bug_with_stencil && info->chip_external_rev == RADV_PS5_GFX1013_REV);
+          !info->compiler_info.has_ngg_per_prim_params && info->compiler_info.has_ngg_fully_culled_bug &&
+          !info->has_ps_strict_vertex_order && !info->has_vrs && !info->rbplus_allowed &&
+          !info->has_rgb9e5_color_target && info->has_htile_tc_z_clear_bug_without_stencil &&
+          info->has_htile_tc_z_clear_bug_with_stencil && info->has_htile_stencil_mipmap_bug &&
+          info->has_zero_index_buffer_bug && info->has_two_planes_iterate256_bug &&
+          info->has_vgt_flush_ngg_legacy_bug && info->chip_external_rev == RADV_PS5_GFX1013_REV);
 }
 
 static void
