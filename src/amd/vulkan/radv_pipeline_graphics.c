@@ -3042,9 +3042,9 @@ radv_graphics_pipeline_hash(const struct radv_device *device, const struct radv_
       if (device->compiler_info.key.no_legacy_gs &&
           gfx_state->stages[MESA_SHADER_GEOMETRY].stage != MESA_SHADER_NONE) {
          /* Distinguish GS pipelines under the GC 10.1.3 compute-GS routing
-          * policy (and RADV_PS5_GS_COMPUTE override) so stale cached NGG-GS
-          * binaries never bypass radv_gs_compute_wanted(). */
-         const uint32_t gs_policy = debug_get_bool_option("RADV_PS5_GS_COMPUTE", false) ? 2u : 1u;
+          * policy (and RADV_PS5_GS_COMPUTE override) so stale cached binaries
+          * never bypass radv_gs_compute_wanted(). */
+         const uint32_t gs_policy = debug_get_bool_option("RADV_PS5_GS_COMPUTE", false) ? 4u : 3u;
          _mesa_blake3_update(&ctx, &gs_policy, sizeof(gs_policy));
       }
    }

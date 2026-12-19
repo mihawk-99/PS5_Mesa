@@ -10169,6 +10169,8 @@ radv_CmdExecuteCommands(VkCommandBuffer commandBuffer, uint32_t commandBufferCou
    /* Secondary CBs share device->gs_compute_heap and reset its poly_heap header;
     * force primary to re-initialize the header if it uses gs_compute afterwards. */
    primary->state.gs_compute_heap_ready = false;
+   primary->state.gs_compute_heap_gpu_used = false;
+   primary->state.gs_compute_heap_cursor = 0;
 
    for (uint32_t i = 0; i < commandBufferCount; i++) {
       VK_FROM_HANDLE(radv_cmd_buffer, secondary, pCmdBuffers[i]);
@@ -14294,6 +14296,8 @@ radv_gs_compute_heap(struct radv_cmd_buffer *cmd_buffer)
       radv_write_data(cmd_buffer, V_371_MICRO_ENGINE, va, sizeof(header) / 4, (const uint32_t *)&header, false);
       cmd_buffer->state.flush_bits |= RADV_CMD_FLAG_INV_VCACHE | RADV_CMD_FLAG_INV_SCACHE | RADV_CMD_FLAG_INV_L2;
       cmd_buffer->state.gs_compute_heap_ready = true;
+      cmd_buffer->state.gs_compute_heap_gpu_used = false;
+      cmd_buffer->state.gs_compute_heap_cursor = 0;
    }
    return va;
 }
@@ -14702,9 +14706,12 @@ radv_gs_compute_draw_gpu(struct radv_cmd_buffer *cmd_buffer, const struct radv_g
    struct radv_cmd_state *state = &cmd_buffer->state;
    const struct radv_dynamic_state *d = &state->dynamic;
 
+   if (state->gs_compute_heap_cursor != 0)
+      state->gs_compute_heap_ready = false;
    const uint64_t heap_va = radv_gs_compute_heap(cmd_buffer);
    if (!heap_va)
       return;
+   state->gs_compute_heap_gpu_used = true;
    const uint64_t heap_base = heap_va + RADV_GS_COMPUTE_HEAP_HEADER;
    const uint32_t heap_size = RADV_GS_COMPUTE_HEAP_SIZE - RADV_GS_COMPUTE_HEAP_HEADER - RADV_GS_COMPUTE_HEAP_GUARD;
 
@@ -14839,9 +14846,12 @@ radv_gs_compute_draw_tess(struct radv_cmd_buffer *cmd_buffer, const struct radv_
    const struct radv_dynamic_state *d = &state->dynamic;
    const struct radv_gs_compute_tess_info *tess = &gsc->tess;
 
+   if (state->gs_compute_heap_cursor != 0)
+      state->gs_compute_heap_ready = false;
    const uint64_t heap_va = radv_gs_compute_heap(cmd_buffer);
    if (!heap_va)
       return;
+   state->gs_compute_heap_gpu_used = true;
 
    uint64_t index_va = 0;
    uint32_t index_range_el = 0, index_size = 0;
@@ -15010,19 +15020,58 @@ radv_gs_compute_draw_view(struct radv_cmd_buffer *cmd_buffer, const struct radv_
    }
    const uint64_t output_bytes =
       (uint64_t)info->count * info->instance_count * util_bitcount64(gsc->vs_outputs) * 16;
-   vp.output_buffer = radv_gs_compute_upload(cmd_buffer, MAX2(output_bytes, 16), NULL, NULL);
 
    /* The geometry shader's grid, counts and output indices. */
    poly_geometry_params_set_draw(&gp, mode, gsc->info.shape, gsc->info.max_indices, info->count,
                                  info->instance_count);
-   if (gp.count_buffer_stride)
-      gp.count_buffer = radv_gs_compute_upload(cmd_buffer, MAX2(gp.input_primitives * gp.count_buffer_stride, 16),
-                                               NULL, NULL);
+   const uint64_t vs_sz = align64(MAX2(output_bytes, 16), 256);
+   const uint64_t count_sz =
+      gp.count_buffer_stride ? align64(MAX2((uint64_t)gp.input_primitives * gp.count_buffer_stride, 16), 256) : 0;
+   const uint64_t idx_sz =
+      gsc->info.shape == POLY_GS_SHAPE_DYNAMIC_INDEXED ? align64(MAX2((uint64_t)gp.draw.index_count * 4, 16), 256) : 0;
+   const uint64_t scratch_total = vs_sz + count_sz + idx_sz;
+   const uint32_t heap_size = RADV_GS_COMPUTE_HEAP_SIZE - RADV_GS_COMPUTE_HEAP_HEADER - RADV_GS_COMPUTE_HEAP_GUARD;
+
    uint64_t rast_index_va = 0;
-   if (gsc->info.shape == POLY_GS_SHAPE_DYNAMIC_INDEXED) {
-      gp.output_index_buffer = radv_gs_compute_upload(cmd_buffer, MAX2(gp.draw.index_count * 4, 16), NULL, NULL);
-      rast_index_va = gp.output_index_buffer;
-   } else if (gsc->info.shape == POLY_GS_SHAPE_STATIC_INDEXED) {
+   if (scratch_total <= heap_size) {
+      /* Place GPU-only transient scratch in the shared VRAM gs_compute_heap
+       * instead of cmd_buffer->upload (which lives in the 4 GiB 32-bit VA
+       * window and CPU-memsets every draw). */
+      const uint64_t heap_va = radv_gs_compute_heap(cmd_buffer);
+      if (!heap_va)
+         return;
+      if (state->gs_compute_heap_gpu_used || (uint64_t)state->gs_compute_heap_cursor + scratch_total > heap_size) {
+         cmd_buffer->state.flush_bits |= RADV_CMD_FLAG_VS_PARTIAL_FLUSH | RADV_CMD_FLAG_CS_PARTIAL_FLUSH |
+                                         RADV_CMD_FLAG_WB_L2 | RADV_CMD_FLAG_INV_L2 | RADV_CMD_FLAG_INV_VCACHE |
+                                         RADV_CMD_FLAG_INV_SCACHE;
+         radv_emit_cache_flush(cmd_buffer);
+         state->gs_compute_heap_cursor = 0;
+         state->gs_compute_heap_gpu_used = false;
+      }
+      uint64_t cur = heap_va + RADV_GS_COMPUTE_HEAP_HEADER + state->gs_compute_heap_cursor;
+      state->gs_compute_heap_cursor += (uint32_t)scratch_total;
+      vp.output_buffer = cur;
+      cur += vs_sz;
+      if (gp.count_buffer_stride) {
+         gp.count_buffer = cur;
+         cur += count_sz;
+      }
+      if (gsc->info.shape == POLY_GS_SHAPE_DYNAMIC_INDEXED) {
+         gp.output_index_buffer = cur;
+         rast_index_va = cur;
+         cur += idx_sz;
+      }
+   } else {
+      vp.output_buffer = radv_gs_compute_upload(cmd_buffer, MAX2(output_bytes, 16), NULL, NULL);
+      if (gp.count_buffer_stride)
+         gp.count_buffer = radv_gs_compute_upload(cmd_buffer, MAX2(gp.input_primitives * gp.count_buffer_stride, 16),
+                                                  NULL, NULL);
+      if (gsc->info.shape == POLY_GS_SHAPE_DYNAMIC_INDEXED) {
+         gp.output_index_buffer = radv_gs_compute_upload(cmd_buffer, MAX2(gp.draw.index_count * 4, 16), NULL, NULL);
+         rast_index_va = gp.output_index_buffer;
+      }
+   }
+   if (gsc->info.shape == POLY_GS_SHAPE_STATIC_INDEXED) {
       rast_index_va = radv_gs_compute_upload(cmd_buffer, gsc->info.max_indices, gsc->info.topology, NULL);
    }
 

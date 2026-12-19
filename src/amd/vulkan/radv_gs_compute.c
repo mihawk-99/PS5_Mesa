@@ -28,6 +28,53 @@
 #include "util/u_debug.h"
 #include "vk_shader_module.h"
 
+static bool
+gs_is_simple_tri_passthrough(const nir_shader *gs)
+{
+   if (gs->xfb_info || gs->info.gs.invocations > 1 || gs->info.gs.input_primitive != MESA_PRIM_TRIANGLES ||
+       gs->info.gs.output_primitive != MESA_PRIM_TRIANGLE_STRIP || gs->info.gs.vertices_out != 3)
+      return false;
+
+   /* radv_gs_compute_wanted runs before nir_lower_gs_intrinsics, so
+    * nir_gs_count_vertices_and_primitives always returns -1. Walk the raw
+    * emit_vertex / end_primitive intrinsics to confirm exactly one
+    * unconditional stream-0 triangle is emitted on every path. */
+   nir_function_impl *impl = nir_shader_get_entrypoint((nir_shader *)gs);
+   unsigned emits = 0;
+   unsigned ends = 0;
+   nir_foreach_block (block, impl) {
+      const bool top_level = block->cf_node.parent == &impl->cf_node;
+      nir_foreach_instr (instr, block) {
+         if (instr->type == nir_instr_type_jump) {
+            const nir_jump_instr *jump = nir_instr_as_jump(instr);
+            if (!top_level && (jump->type == nir_jump_return || jump->type == nir_jump_halt))
+               return false;
+            continue;
+         }
+         if (instr->type != nir_instr_type_intrinsic)
+            continue;
+         const nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+         switch (intr->intrinsic) {
+         case nir_intrinsic_emit_vertex:
+         case nir_intrinsic_emit_vertex_with_counter:
+            if (!top_level || nir_intrinsic_stream_id(intr) != 0)
+               return false;
+            emits++;
+            break;
+         case nir_intrinsic_end_primitive:
+         case nir_intrinsic_end_primitive_with_counter:
+            if (!top_level || nir_intrinsic_stream_id(intr) != 0)
+               return false;
+            ends++;
+            break;
+         default:
+            break;
+         }
+      }
+   }
+   return emits == 3 && ends == 1;
+}
+
 bool
 radv_gs_compute_wanted(const struct radv_compiler_info *compiler_info, const struct radv_graphics_state_key *gfx_state,
                        const struct radv_shader_stage *stages)
@@ -48,16 +95,7 @@ radv_gs_compute_wanted(const struct radv_compiler_info *compiler_info, const str
     * multi-invocation, non-triangle, or tessellated GSes can hang GE/SPI on
     * GC 10.1.3 NGG or exceed NGG's 256-vertex subgroup ceiling. Route all
     * non-passthrough GSes and GS transform feedback through poly compute GS. */
-   int v_out[4] = {-1, -1, -1, -1};
-   int p_out[4] = {-1, -1, -1, -1};
-   nir_gs_count_vertices_and_primitives(gs, v_out, p_out, NULL, 4);
-   const bool simple_tri_passthrough =
-      !tess && !gs->xfb_info && gs->info.gs.invocations <= 1 &&
-      gs->info.gs.input_primitive == MESA_PRIM_TRIANGLES &&
-      gs->info.gs.output_primitive == MESA_PRIM_TRIANGLE_STRIP &&
-      gs->info.gs.vertices_out == 3 && gs->info.gs.active_stream_mask == 1 &&
-      v_out[0] == 3 && p_out[0] == 1;
-   if (!simple_tri_passthrough)
+   if (tess || !gs_is_simple_tri_passthrough(gs))
       return true;
 
    return debug_get_bool_option("RADV_PS5_GS_COMPUTE", false);

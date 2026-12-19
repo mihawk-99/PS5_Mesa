@@ -362,6 +362,11 @@ struct radv_cmd_state {
 
    /* Whether this recording has set up gs_compute_heap. */
    bool gs_compute_heap_ready;
+   /* Whether GPU-side setup passes have bump-allocated from gs_compute_heap
+    * since the last flush, and the CPU bump cursor for direct compute-GS
+    * draws sharing the same heap. */
+   bool gs_compute_heap_gpu_used;
+   uint32_t gs_compute_heap_cursor;
    /* Whether the draw is a geometry shader's rasterization copy (its compute
     * passes counted for the queries). */
    bool gs_compute_rasterizing;
