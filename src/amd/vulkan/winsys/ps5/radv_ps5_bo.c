@@ -47,7 +47,7 @@ radv_ps5_memory_release(struct radv_ps5_memory *memory, bool sparse)
 /* Gives back what the GPU has finished with; the newest submission the rest
  * waits for, or 0 if nothing is held. */
 static uint64_t
-radv_ps5_retired_free(struct radv_ps5_queue *queue)
+radv_ps5_retired_free(struct radv_ps5_queue *queue, bool *gave)
 {
    simple_mtx_lock(&radv_ps5_retired_lock);
    const uint64_t completed = radv_ps5_queue_poll(queue);
@@ -56,6 +56,8 @@ radv_ps5_retired_free(struct radv_ps5_queue *queue)
    util_dynarray_foreach (&radv_ps5_retired, struct radv_ps5_retired, entry) {
       if (entry->seq <= completed) {
          radv_ps5_memory_release(&entry->memory, entry->sparse);
+         if (gave)
+            *gave = true;
       } else {
          newest = MAX2(newest, entry->seq);
          *util_dynarray_element(&radv_ps5_retired, struct radv_ps5_retired, kept++) = *entry;
@@ -78,7 +80,7 @@ radv_ps5_memory_retire(struct radv_ps5_queue *queue, struct radv_ps5_memory *mem
       util_dynarray_append(&radv_ps5_retired, entry);
       simple_mtx_unlock(&radv_ps5_retired_lock);
    }
-   radv_ps5_retired_free(queue);
+   radv_ps5_retired_free(queue, NULL);
 }
 
 /* After an allocation failed: waits for the GPU to finish with the memory held
@@ -86,10 +88,15 @@ radv_ps5_memory_retire(struct radv_ps5_queue *queue, struct radv_ps5_memory *mem
 static bool
 radv_ps5_retired_wait(struct radv_ps5_queue *queue)
 {
-   const uint64_t newest = radv_ps5_retired_free(queue);
+   /* The GPU may have finished between the failure and this look: that memory
+    * came back now, and the allocation is worth another try without a wait. */
+   bool gave = false;
+   const uint64_t newest = radv_ps5_retired_free(queue, &gave);
+   if (gave)
+      return true;
    if (!newest || !radv_ps5_queue_wait_seq(queue, newest, OS_TIMEOUT_INFINITE))
       return false;
-   radv_ps5_retired_free(queue);
+   radv_ps5_retired_free(queue, NULL);
    return true;
 }
 
