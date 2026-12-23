@@ -584,24 +584,24 @@ radv_ps5_map_fixed(uint8_t *at, uint64_t bytes, int64_t physical)
  * the pool was free. */
 #define RADV_PS5_MAX_CHUNKS 256u
 
-/* A chunk goes at its place only if nothing is mapped there: a fixed mapping
- * replaces whatever another allocation left in the range, whose own range
- * then reaches this buffer's memory and, once this one is freed, nothing (the
- * GPU faults on it). As radv_ps5_memory_alloc places a whole buffer. */
-static bool
-radv_ps5_map_free_at(uint8_t *at, uint64_t bytes, int64_t physical)
+/* An address range for a buffer made of pieces, reserved so that no other mapping can come between them. At the
+ * granules if nothing holds them, or anywhere the kernel has room, as radv_ps5_memory_alloc places a whole buffer:
+ * where another part of the title has reserved the region (Wine reserves its address space at the start), nothing can
+ * be placed there without replacing it. Above the window first, which 32-bit buffers need. */
+static uint8_t *
+radv_ps5_reserve_pieces(void *granules, uint64_t bytes, uint64_t alignment)
 {
-   void *address = at;
-   if (sceKernelMapDirectMemory(&address, bytes, RADV_PS5_PROTECTION, 0, physical, RADV_PS5_LARGE_BYTES) != 0)
-      return false;
-   if (address == at)
-      return true;
-   static uint32_t reported;
-   if (p_atomic_inc_return(&reported) <= 16)
-      fprintf(stderr, "radv/ps5: a buffer piece's range at %p is in use (placed at %p): not taken\n", (void *)at,
-              address);
-   sceKernelMunmap(address, bytes);
-   return false;
+   void *const hints[] = {granules, (void *)(uintptr_t)(RADV_PS5_WINDOW_BASE + RADV_PS5_WINDOW_BYTES), NULL};
+   for (unsigned i = granules ? 0 : 1; i < ARRAY_SIZE(hints); i++) {
+      void *at = hints[i];
+      if (sceKernelReserveVirtualRange(&at, bytes, 0, alignment) != 0 || !at)
+         continue;
+      const uint64_t va = (uint64_t)(uintptr_t)at;
+      if (va % alignment == 0 && va < RADV_PS5_GPU_ADDRESS_LIMIT && bytes <= RADV_PS5_GPU_ADDRESS_LIMIT - va)
+         return at;
+      sceKernelMunmap(at, bytes);
+   }
+   return NULL;
 }
 
 static void
@@ -618,16 +618,22 @@ static bool
 radv_ps5_memory_alloc_chunked(uint64_t bytes, uint64_t alignment, struct radv_ps5_memory *out)
 {
    bytes = align64(bytes, RADV_PS5_LARGE_BYTES);
-   const uint32_t granules = (uint32_t)(bytes / RADV_PS5_LARGE_BYTES);
+   alignment = MAX2(alignment, RADV_PS5_LARGE_BYTES);
+   uint32_t granules = (uint32_t)(bytes / RADV_PS5_LARGE_BYTES);
    const uint32_t granule =
-      radv_ps5_granules_take(&radv_ps5_region, granules, (uint32_t)MAX2(alignment / RADV_PS5_LARGE_BYTES, 1));
+      radv_ps5_granules_take(&radv_ps5_region, granules, (uint32_t)(alignment / RADV_PS5_LARGE_BYTES));
    if (granule == UINT32_MAX)
-      return false;
-   uint8_t *const base = (uint8_t *)(uintptr_t)(RADV_PS5_REGION_BASE + (uint64_t)granule * RADV_PS5_LARGE_BYTES);
+      granules = 0;
+   uint8_t *const wanted =
+      granules ? (uint8_t *)(uintptr_t)(RADV_PS5_REGION_BASE + (uint64_t)granule * RADV_PS5_LARGE_BYTES) : NULL;
    struct radv_ps5_chunk *chunks = calloc(RADV_PS5_MAX_CHUNKS, sizeof(*chunks));
-   if ((uint64_t)(uintptr_t)base + bytes > RADV_PS5_GPU_ADDRESS_LIMIT || !chunks) {
-      free(chunks);
+   uint8_t *const base = chunks ? radv_ps5_reserve_pieces(wanted, bytes, alignment) : NULL;
+   if (!base || base != wanted) {
       radv_ps5_granules_give(&radv_ps5_region, granule, granules);
+      granules = 0;
+   }
+   if (!base) {
+      free(chunks);
       return false;
    }
 
@@ -648,7 +654,7 @@ radv_ps5_memory_alloc_chunked(uint64_t bytes, uint64_t alignment, struct radv_ps
          misses++;
          continue;
       }
-      if (!radv_ps5_map_free_at(base + offset, take, physical)) {
+      if (!radv_ps5_map_fixed(base + offset, take, physical)) {
          sceKernelReleaseDirectMemory(physical, take);
          break;
       }
@@ -656,7 +662,11 @@ radv_ps5_memory_alloc_chunked(uint64_t bytes, uint64_t alignment, struct radv_ps
       offset += take;
    }
    if (offset < bytes) {
-      radv_ps5_chunks_release(base, chunks, count);
+      /* The pieces and what is left of the reservation, in one. */
+      sceKernelMunmap(base, bytes);
+      for (uint32_t i = 0; i < count; i++)
+         sceKernelReleaseDirectMemory(chunks[i].physical, chunks[i].bytes);
+      free(chunks);
       radv_ps5_granules_give(&radv_ps5_region, granule, granules);
       return false;
    }
