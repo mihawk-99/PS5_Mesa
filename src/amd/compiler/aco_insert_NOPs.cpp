@@ -922,8 +922,13 @@ handle_instruction_gfx10(State& state, NOP_ctx_gfx10& ctx, aco_ptr<Instruction>&
          bld.sopp(aco_opcode::s_nop, 0);
    }
 
+#ifdef RADV_PS5
+   if (state.program->gfx_level != GFX10 && state.program->gfx_level != GFX10_3)
+      return; /* no other hazards/bugs to mitigate */
+#else
    if (state.program->gfx_level != GFX10)
       return; /* no other hazards/bugs to mitigate */
+#endif
 
    /* VMEMtoScalarWriteHazard
     * Handle EXEC/M0/SGPR write following a VMEM/DS instruction without a VALU or "waitcnt vmcnt(0)"
@@ -1095,8 +1100,13 @@ resolve_all_gfx10(State& state, NOP_ctx_gfx10& ctx,
    if (ctx.waits_since_fp_atomic < 3)
       bld.sopp(aco_opcode::s_nop, 3 - ctx.waits_since_fp_atomic - 1);
 
+#ifdef RADV_PS5
+   if (state.program->gfx_level != GFX10 && state.program->gfx_level != GFX10_3)
+      return; /* no other hazards/bugs to mitigate */
+#else
    if (state.program->gfx_level != GFX10)
       return; /* no other hazards/bugs to mitigate */
+#endif
 
    /* VcmpxPermlaneHazard */
    if (ctx.has_VOPC_write_exec) {

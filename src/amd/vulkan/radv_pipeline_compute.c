@@ -175,7 +175,7 @@ radv_compute_pipeline_hash(const struct radv_device *device, const VkComputePipe
       const uint32_t wave32_codegen_version = 1;
       _mesa_blake3_update(&ctx, &wave32_codegen_version, sizeof(wave32_codegen_version));
    }
-   const uint32_t m2_codegen_version = 3;
+   const uint32_t m2_codegen_version = 4;
    _mesa_blake3_update(&ctx, &m2_codegen_version, sizeof(m2_codegen_version));
 #endif
    _mesa_blake3_final(&ctx, hash);

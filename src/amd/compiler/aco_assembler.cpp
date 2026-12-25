@@ -1654,7 +1654,11 @@ chain_branches(asm_context& ctx, std::vector<uint32_t>& out, branch_info& branch
       }
 
       /* Since we insert a branch into existing code, mitigate LdsBranchVmemWARHazard on GFX10. */
+#ifdef RADV_PS5
+      if (ctx.program->gfx_level == GFX10 || ctx.program->gfx_level == GFX10_3) {
+#else
       if (ctx.program->gfx_level == GFX10) {
+#endif
          emit_sopk_instruction(
             ctx, code, bld.sopk(aco_opcode::s_waitcnt_vscnt, Operand(sgpr_null, s1), 0).instr);
       }
@@ -1687,8 +1691,13 @@ fix_branches(asm_context& ctx, std::vector<uint32_t>& out)
    do {
       repeat = false;
 
+#ifdef RADV_PS5
+      if (ctx.gfx_level == GFX10 || ctx.gfx_level == GFX10_3)
+         fix_branches_gfx10(ctx, out);
+#else
       if (ctx.gfx_level == GFX10)
          fix_branches_gfx10(ctx, out);
+#endif
 
       for (branch_info& branch : ctx.branches) {
          int offset = (int)ctx.program->blocks[branch.target].offset - branch.pos - 1;

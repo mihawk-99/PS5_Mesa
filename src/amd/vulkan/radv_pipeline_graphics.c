@@ -3053,8 +3053,10 @@ radv_graphics_pipeline_hash(const struct radv_device *device, const struct radv_
       }
    }
 
-   const uint32_t m2_codegen_version = 3;
+#ifdef RADV_PS5
+   const uint32_t m2_codegen_version = 4;
    _mesa_blake3_update(&ctx, &m2_codegen_version, sizeof(m2_codegen_version));
+#endif
 
    _mesa_blake3_final(&ctx, hash);
 }
