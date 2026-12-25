@@ -2812,6 +2812,9 @@ radv_physical_device_try_create(struct radv_instance *instance, drmDevicePtr drm
    pdev->rt_wave_size = 64;
 
    if (pdev->info.gfx_level >= GFX10) {
+#ifdef RADV_PS5
+      pdev->ps_wave_size = 32;
+#endif
       if (instance->perftest_flags & RADV_PERFTEST_CS_WAVE_32)
          pdev->cs_wave_size = 32;
 

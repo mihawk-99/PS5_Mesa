@@ -1162,7 +1162,11 @@ radv_device_init_compiler_info(struct radv_device *device)
       /* Shader based culling efficiency can depend on PS throughput.
        * Estimate an upper limit for PS input param count based on GPU info.
        */
+#ifdef RADV_PS5
+      nggc_max_ps_params = 15;
+#else
       nggc_max_ps_params = pdev->info.has_dedicated_vram ? 12 : 8;
+#endif
    }
 
    bool image_2d_view_of_3d = device->vk.enabled_features.image2DViewOf3D && pdev->info.gfx_level == GFX9;
