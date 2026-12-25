@@ -66,6 +66,11 @@ struct radv_ps5_queue {
    /* Waiters for a sync object to be submitted for signalling. */
    mtx_t sync_lock;
    cnd_t sync_cond;
+
+   /* Scratch arrays reused across radv_ps5_cs_submit calls under submit_lock. */
+   struct util_dynarray submit_pieces;
+   struct util_dynarray submit_units;
+   struct util_dynarray submit_starts;
 };
 
 /* The process's queue, created by the first winsys; NULL if it cannot be. */
@@ -114,14 +119,19 @@ radv_ps5_bo(struct radeon_winsys_bo *base)
    return (struct radv_ps5_bo *)base;
 }
 
-/* A command stream: its words live in CPU memory in chunks, since a submission
- * copies them into the ring anyway, and a chunk never moves once written so
- * nothing RADV keeps an index or a pointer to changes. */
-struct radv_ps5_cs_chunk {
+/* A command stream: its words live in CPU memory in buffers that never move
+ * once written (owned_buffers), and its emission order (including zero-copy
+ * references to executed secondary command buffers) is recorded as pieces plus
+ * the live uncommitted tail [buf_flushed_dw .. base.cdw) in base.buf. */
+struct radv_ps5_cs_buf {
    uint32_t *words;
-   uint32_t cdw;
    uint32_t max_dw;
-   /* The chunk starts at a split (cs_split): an AGC submission may begin with
+};
+
+struct radv_ps5_cs_piece {
+   const uint32_t *words;
+   uint32_t cdw;
+   /* The piece starts at a split (cs_split): an AGC submission may begin with
     * it, after the preamble. */
    bool starts_submission;
 };
@@ -132,10 +142,14 @@ struct radv_ps5_cs {
    enum amd_ip_type ip_type;
    bool is_secondary;
    VkResult status;
-   /* Finished chunks, oldest first; the current one is base.buf. */
-   struct util_dynarray chunks;
-   uint32_t words_in_chunks;
-   /* The current chunk starts at a split, and where in the stream the last
+   /* Buffers owned by this stream (excluding base.buf), freed on reset/destroy. */
+   struct util_dynarray owned_buffers;
+   /* Committed pieces in submission order; [buf_flushed_dw .. base.cdw) in
+    * base.buf is the live uncommitted tail. */
+   struct util_dynarray pieces;
+   uint32_t buf_flushed_dw;
+   uint32_t words_in_pieces;
+   /* The uncommitted tail starts at a split, and where in the stream the last
     * split (or the start) is. */
    bool buf_starts_submission;
    uint32_t split_at;

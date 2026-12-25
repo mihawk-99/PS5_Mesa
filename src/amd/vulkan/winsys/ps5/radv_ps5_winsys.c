@@ -46,6 +46,9 @@ radv_ps5_queue_create(void)
    simple_mtx_init(&queue->submit_lock, mtx_plain);
    mtx_init(&queue->sync_lock, mtx_plain);
    cnd_init(&queue->sync_cond);
+   util_dynarray_init(&queue->submit_pieces, NULL);
+   util_dynarray_init(&queue->submit_units, NULL);
+   util_dynarray_init(&queue->submit_starts, NULL);
    radv_ps5_queue_instance = queue;
 }
 
