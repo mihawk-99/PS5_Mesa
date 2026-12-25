@@ -111,6 +111,8 @@ struct radv_ps5_bo {
    /* Host memory the application owns (buffer_from_ptr), which the buffer
     * does not free. */
    bool imported;
+   /* Captured/replayed buffer placed at a fixed or replayable VA. */
+   bool replayable;
 };
 
 static inline struct radv_ps5_bo *

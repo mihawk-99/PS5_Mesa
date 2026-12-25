@@ -68,7 +68,7 @@ radv_ps5_memory_release(struct radv_ps5_memory *memory, bool sparse)
 static bool
 radv_ps5_bo_pool_eligible(const struct radv_ps5_bo *bo)
 {
-   if (bo->sparse || bo->imported || bo->placed)
+   if (bo->sparse || bo->imported || bo->placed || bo->replayable)
       return false;
    if (bo->flags & (RADEON_FLAG_VIRTUAL | RADEON_FLAG_REPLAYABLE))
       return false;
@@ -333,6 +333,7 @@ radv_ps5_buffer_create(struct radeon_winsys *rws, uint64_t size, unsigned alignm
    }
    bo->ws = ws;
    bo->flags = flags;
+   bo->replayable = replayable;
    bo->base.va = (uint64_t)(uintptr_t)bo->memory.cpu;
    bo->base.size = size;
    bo->base.is_local = true;
