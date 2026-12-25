@@ -13,6 +13,7 @@
 
 #include "util/os_time.h"
 #include "util/u_atomic.h"
+#include "util/u_math.h"
 
 /* A buffer is one direct-memory allocation, mapped for the CPU and the GPU at
  * the same address for as long as it lives, so it is always resident, its GPU
@@ -27,70 +28,235 @@ uint64_t radv_ps5_allocated_bytes;
  * keeps a freed buffer's pages until its fences signal. Unmapped at once, a
  * read the GPU had still to make faults it (the title is ended), and the range
  * may meanwhile go to another buffer. */
+#define RADV_PS5_BO_POOL_MAX_ITEM_BYTES (UINT64_C(1) << 20)
+#define RADV_PS5_BO_POOL_MAX_BYTES (UINT64_C(24) << 20)
+#define RADV_PS5_BO_POOL_MAX_SLACK_BYTES (UINT64_C(256) << 10)
+#define RADV_PS5_BO_POOL_MAX_ENTRIES 256u
+
 struct radv_ps5_retired {
    struct radv_ps5_memory memory;
    uint64_t seq;
    bool sparse;
+   bool pool_eligible;
+   bool window32;
 };
+
+struct radv_ps5_pooled_bo {
+   struct radv_ps5_memory memory;
+   bool window32;
+};
+
 static simple_mtx_t radv_ps5_retired_lock = SIMPLE_MTX_INITIALIZER;
 static struct util_dynarray radv_ps5_retired;
+static uint32_t radv_ps5_retired_pending;
+static struct radv_ps5_pooled_bo radv_ps5_bo_pool[RADV_PS5_BO_POOL_MAX_ENTRIES];
+static uint32_t radv_ps5_bo_pool_count;
+static uint64_t radv_ps5_bo_pool_bytes;
 
 static void
 radv_ps5_memory_release(struct radv_ps5_memory *memory, bool sparse)
 {
-   if (sparse)
+   if (sparse) {
       radv_ps5_vrange_release(memory);
-   else
-      radv_ps5_memory_free(memory);
+      return;
+   }
+   const uint64_t bytes = memory->bytes;
+   radv_ps5_memory_free(memory);
+   p_atomic_add(&radv_ps5_allocated_bytes, -(int64_t)bytes);
+}
+
+static bool
+radv_ps5_bo_pool_eligible(const struct radv_ps5_bo *bo)
+{
+   if (bo->sparse || bo->imported || bo->placed)
+      return false;
+   if (bo->flags & (RADEON_FLAG_VIRTUAL | RADEON_FLAG_REPLAYABLE))
+      return false;
+   if (!bo->memory.cpu || bo->memory.chunks || bo->memory.window_replay)
+      return false;
+   if (bo->memory.bytes == 0 || bo->memory.bytes > RADV_PS5_BO_POOL_MAX_ITEM_BYTES)
+      return false;
+   return true;
+}
+
+static void
+radv_ps5_bo_pool_put_locked(struct radv_ps5_memory *memory, bool window32)
+{
+   while (radv_ps5_bo_pool_count >= RADV_PS5_BO_POOL_MAX_ENTRIES ||
+          radv_ps5_bo_pool_bytes + memory->bytes > RADV_PS5_BO_POOL_MAX_BYTES) {
+      if (radv_ps5_bo_pool_count == 0) {
+         radv_ps5_memory_release(memory, false);
+         return;
+      }
+      struct radv_ps5_pooled_bo evicted = radv_ps5_bo_pool[0];
+      radv_ps5_bo_pool_bytes -= evicted.memory.bytes;
+      radv_ps5_bo_pool_count--;
+      if (radv_ps5_bo_pool_count > 0) {
+         memmove(&radv_ps5_bo_pool[0], &radv_ps5_bo_pool[1],
+                 radv_ps5_bo_pool_count * sizeof(radv_ps5_bo_pool[0]));
+      }
+      radv_ps5_memory_release(&evicted.memory, false);
+   }
+   radv_ps5_bo_pool[radv_ps5_bo_pool_count++] = (struct radv_ps5_pooled_bo){
+      .memory = *memory,
+      .window32 = window32,
+   };
+   radv_ps5_bo_pool_bytes += memory->bytes;
+   *memory = (struct radv_ps5_memory){.physical = -1};
+}
+
+static bool
+radv_ps5_bo_pool_take(uint64_t aligned_size, uint64_t eff_alignment, bool window32, struct radv_ps5_memory *out)
+{
+   if (aligned_size > RADV_PS5_BO_POOL_MAX_ITEM_BYTES)
+      return false;
+   simple_mtx_lock(&radv_ps5_retired_lock);
+   uint32_t best = UINT32_MAX;
+   uint64_t best_bytes = UINT64_MAX;
+   for (uint32_t i = 0; i < radv_ps5_bo_pool_count; i++) {
+      const struct radv_ps5_pooled_bo *const entry = &radv_ps5_bo_pool[i];
+      if (entry->window32 != window32)
+         continue;
+      if (entry->memory.bytes < aligned_size || entry->memory.bytes >= best_bytes)
+         continue;
+      if (entry->memory.bytes > aligned_size * 2 ||
+          entry->memory.bytes - aligned_size > RADV_PS5_BO_POOL_MAX_SLACK_BYTES)
+         continue;
+      if (((uint64_t)(uintptr_t)entry->memory.cpu & (eff_alignment - 1)) != 0)
+         continue;
+      best = i;
+      best_bytes = entry->memory.bytes;
+      if (best_bytes == aligned_size)
+         break;
+   }
+   if (best == UINT32_MAX) {
+      simple_mtx_unlock(&radv_ps5_retired_lock);
+      return false;
+   }
+   *out = radv_ps5_bo_pool[best].memory;
+   radv_ps5_bo_pool_bytes -= out->bytes;
+   radv_ps5_bo_pool_count--;
+   if (best < radv_ps5_bo_pool_count) {
+      memmove(&radv_ps5_bo_pool[best], &radv_ps5_bo_pool[best + 1],
+              (radv_ps5_bo_pool_count - best) * sizeof(radv_ps5_bo_pool[0]));
+   }
+   simple_mtx_unlock(&radv_ps5_retired_lock);
+   return true;
+}
+
+static uint64_t
+radv_ps5_bo_pool_purge_locked(void)
+{
+   const uint64_t freed_bytes = radv_ps5_bo_pool_bytes;
+   for (uint32_t i = 0; i < radv_ps5_bo_pool_count; i++)
+      radv_ps5_memory_release(&radv_ps5_bo_pool[i].memory, false);
+   radv_ps5_bo_pool_count = 0;
+   radv_ps5_bo_pool_bytes = 0;
+   return freed_bytes;
 }
 
 /* Gives back what the GPU has finished with; the newest submission the rest
  * waits for, or 0 if nothing is held. */
 static uint64_t
-radv_ps5_retired_free(struct radv_ps5_queue *queue)
+radv_ps5_retired_free_locked(struct radv_ps5_queue *queue, bool allow_pool, bool *freed_any)
 {
-   simple_mtx_lock(&radv_ps5_retired_lock);
    const uint64_t completed = radv_ps5_queue_poll(queue);
    uint64_t newest = 0;
    unsigned kept = 0;
+   bool freed = false;
    util_dynarray_foreach (&radv_ps5_retired, struct radv_ps5_retired, entry) {
       if (entry->seq <= completed) {
-         radv_ps5_memory_release(&entry->memory, entry->sparse);
+         if (allow_pool && entry->pool_eligible)
+            radv_ps5_bo_pool_put_locked(&entry->memory, entry->window32);
+         else
+            radv_ps5_memory_release(&entry->memory, entry->sparse);
+         freed = true;
       } else {
          newest = MAX2(newest, entry->seq);
          *util_dynarray_element(&radv_ps5_retired, struct radv_ps5_retired, kept++) = *entry;
       }
    }
    radv_ps5_retired.size = kept * sizeof(struct radv_ps5_retired);
-   simple_mtx_unlock(&radv_ps5_retired_lock);
+   if (freed_any)
+      *freed_any = freed;
    return newest;
 }
 
+void
+radv_ps5_bo_reap(struct radv_ps5_queue *queue)
+{
+   if (!queue || p_atomic_read(&radv_ps5_retired_pending) == 0)
+      return;
+   simple_mtx_lock(&radv_ps5_retired_lock);
+   bool freed = false;
+   (void)radv_ps5_retired_free_locked(queue, true, &freed);
+   p_atomic_set(&radv_ps5_retired_pending, util_dynarray_num_elements(&radv_ps5_retired, struct radv_ps5_retired));
+   simple_mtx_unlock(&radv_ps5_retired_lock);
+}
+
 static void
-radv_ps5_memory_retire(struct radv_ps5_queue *queue, struct radv_ps5_memory *memory, bool sparse)
+radv_ps5_memory_retire(struct radv_ps5_queue *queue, struct radv_ps5_memory *memory, bool sparse,
+                       bool pool_eligible, bool window32)
 {
    const uint64_t seq = p_atomic_read(&queue->submitted_seq);
    if (seq <= radv_ps5_queue_poll(queue)) {
+      if (pool_eligible) {
+         simple_mtx_lock(&radv_ps5_retired_lock);
+         radv_ps5_bo_pool_put_locked(memory, window32);
+         bool freed = false;
+         (void)radv_ps5_retired_free_locked(queue, true, &freed);
+         p_atomic_set(&radv_ps5_retired_pending, util_dynarray_num_elements(&radv_ps5_retired, struct radv_ps5_retired));
+         simple_mtx_unlock(&radv_ps5_retired_lock);
+         return;
+      }
       radv_ps5_memory_release(memory, sparse);
-   } else {
-      simple_mtx_lock(&radv_ps5_retired_lock);
-      const struct radv_ps5_retired entry = {.memory = *memory, .seq = seq, .sparse = sparse};
-      util_dynarray_append(&radv_ps5_retired, entry);
-      simple_mtx_unlock(&radv_ps5_retired_lock);
+      radv_ps5_bo_reap(queue);
+      return;
    }
-   radv_ps5_retired_free(queue);
+   simple_mtx_lock(&radv_ps5_retired_lock);
+   struct radv_ps5_retired *const slot = util_dynarray_grow(&radv_ps5_retired, struct radv_ps5_retired, 1);
+   if (slot) {
+      *slot = (struct radv_ps5_retired){
+         .memory = *memory,
+         .seq = seq,
+         .sparse = sparse,
+         .pool_eligible = pool_eligible,
+         .window32 = window32,
+      };
+      bool freed = false;
+      (void)radv_ps5_retired_free_locked(queue, true, &freed);
+      p_atomic_set(&radv_ps5_retired_pending, util_dynarray_num_elements(&radv_ps5_retired, struct radv_ps5_retired));
+      simple_mtx_unlock(&radv_ps5_retired_lock);
+   } else {
+      simple_mtx_unlock(&radv_ps5_retired_lock);
+      radv_ps5_queue_wait_seq(queue, seq, OS_TIMEOUT_INFINITE);
+      radv_ps5_memory_release(memory, sparse);
+   }
 }
 
-/* After an allocation failed: waits for the GPU to finish with the memory held
- * for it and gives it back; false if nothing was held. */
+/* After an allocation failed: purges pooled small BOs, waits for the GPU to
+ * finish with any in-flight retired memory and gives it back; false if nothing
+ * was held. */
 static bool
 radv_ps5_retired_wait(struct radv_ps5_queue *queue)
 {
-   const uint64_t newest = radv_ps5_retired_free(queue);
-   if (!newest || !radv_ps5_queue_wait_seq(queue, newest, OS_TIMEOUT_INFINITE))
-      return false;
-   radv_ps5_retired_free(queue);
-   return true;
+   simple_mtx_lock(&radv_ps5_retired_lock);
+   bool freed = radv_ps5_bo_pool_purge_locked() > 0;
+   bool retired_freed = false;
+   const uint64_t newest = radv_ps5_retired_free_locked(queue, false, &retired_freed);
+   freed |= retired_freed;
+   p_atomic_set(&radv_ps5_retired_pending, util_dynarray_num_elements(&radv_ps5_retired, struct radv_ps5_retired));
+   simple_mtx_unlock(&radv_ps5_retired_lock);
+
+   if (newest && radv_ps5_queue_wait_seq(queue, newest, OS_TIMEOUT_INFINITE)) {
+      simple_mtx_lock(&radv_ps5_retired_lock);
+      bool more = false;
+      (void)radv_ps5_retired_free_locked(queue, false, &more);
+      freed |= more | (radv_ps5_bo_pool_purge_locked() > 0);
+      p_atomic_set(&radv_ps5_retired_pending, util_dynarray_num_elements(&radv_ps5_retired, struct radv_ps5_retired));
+      simple_mtx_unlock(&radv_ps5_retired_lock);
+   }
+   return freed;
 }
 
 /* Memory reports (VK_EXT_device_memory_report) name a buffer by an id that is
@@ -137,17 +303,30 @@ radv_ps5_buffer_create(struct radeon_winsys *rws, uint64_t size, unsigned alignm
    /* Capture and replay: a captured buffer outside the window goes at the top
     * of the device-memory region, and a replayed one at its captured address
     * or nowhere (radv_ps5_memory_alloc_replayable). */
+   if (size > UINT64_MAX - RADV_PS5_PAGE_BYTES)
+      return VK_ERROR_OUT_OF_DEVICE_MEMORY;
    const bool window32 = flags & RADEON_FLAG_32BIT;
    const bool replayable = (flags & RADEON_FLAG_REPLAYABLE) || replay_address;
+   const uint64_t aligned_size = align64(MAX2(size, 1), RADV_PS5_PAGE_BYTES);
+   const uint64_t eff_alignment = util_next_power_of_two64(MAX2((uint64_t)alignment, RADV_PS5_PAGE_BYTES));
 
    struct radv_ps5_bo *const bo = calloc(1, sizeof(*bo));
    if (!bo)
       return VK_ERROR_OUT_OF_HOST_MEMORY;
-   bool allocated;
-   do {
-      allocated = replayable ? radv_ps5_memory_alloc_replayable(size, alignment, window32, replay_address, &bo->memory)
-                             : radv_ps5_memory_alloc(size, alignment, window32, &bo->memory);
-   } while (!allocated && radv_ps5_retired_wait(ws->queue));
+   bool allocated = false;
+   bool from_pool = false;
+   if (!replayable && aligned_size <= RADV_PS5_BO_POOL_MAX_ITEM_BYTES) {
+      radv_ps5_bo_reap(ws->queue);
+      allocated = radv_ps5_bo_pool_take(aligned_size, eff_alignment, window32, &bo->memory);
+      from_pool = allocated;
+   }
+   if (!allocated) {
+      radv_ps5_bo_reap(ws->queue);
+      do {
+         allocated = replayable ? radv_ps5_memory_alloc_replayable(size, alignment, window32, replay_address, &bo->memory)
+                                : radv_ps5_memory_alloc(size, alignment, window32, &bo->memory);
+      } while (!allocated && radv_ps5_retired_wait(ws->queue));
+   }
    if (!allocated) {
       free(bo);
       return replay_address ? VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS : VK_ERROR_OUT_OF_DEVICE_MEMORY;
@@ -171,7 +350,8 @@ radv_ps5_buffer_create(struct radeon_winsys *rws, uint64_t size, unsigned alignm
       radv_ps5_cpu_flush(bo->memory.cpu, size);
    }
 
-   p_atomic_add(&radv_ps5_allocated_bytes, bo->memory.bytes);
+   if (!from_pool)
+      p_atomic_add(&radv_ps5_allocated_bytes, bo->memory.bytes);
    if (domain & RADEON_DOMAIN_VRAM)
       p_atomic_add(&ws->allocated_vram, bo->memory.bytes);
    else
@@ -189,7 +369,7 @@ radv_ps5_buffer_destroy(struct radeon_winsys *rws, struct radeon_winsys_bo *base
    if (!bo)
       return;
    if (bo->sparse) {
-      radv_ps5_memory_retire(ws->queue, &bo->memory, true);
+      radv_ps5_memory_retire(ws->queue, &bo->memory, true, false, false);
       free(bo);
       return;
    }
@@ -198,14 +378,15 @@ radv_ps5_buffer_destroy(struct radeon_winsys *rws, struct radeon_winsys_bo *base
       free(bo);
       return;
    }
-   p_atomic_add(&radv_ps5_allocated_bytes, -(int64_t)bo->memory.bytes);
    if (bo->base.initial_domain & RADEON_DOMAIN_VRAM)
       p_atomic_add(&ws->allocated_vram, -(int64_t)bo->memory.bytes);
    else
       p_atomic_add(&ws->allocated_gtt, -(int64_t)bo->memory.bytes);
+   const bool pool_eligible = radv_ps5_bo_pool_eligible(bo);
+   const bool window32 = (bo->flags & RADEON_FLAG_32BIT) != 0;
    if (bo->placed)
       radv_ps5_memory_unmap_at(bo->placed, bo->memory.bytes, false);
-   radv_ps5_memory_retire(ws->queue, &bo->memory, false);
+   radv_ps5_memory_retire(ws->queue, &bo->memory, false, pool_eligible, window32);
    free(bo);
 }
 

@@ -414,6 +414,7 @@ radv_ps5_describe_gpu(struct radeon_info *info, bool compiler_compat_mode)
 void
 radv_ps5_winsys_heap_usage(uint64_t *pool_bytes, uint64_t *available_bytes, uint64_t *driver_bytes)
 {
+   radv_ps5_bo_reap(radv_ps5_queue_instance);
    *pool_bytes = radv_ps5_memory_pool_bytes();
    *available_bytes = radv_ps5_memory_available_bytes();
    *driver_bytes = p_atomic_read(&radv_ps5_allocated_bytes);
@@ -448,6 +449,7 @@ radv_ps5_winsys_query_value(struct radeon_winsys *rws, enum radeon_value_id valu
       return p_atomic_read(&ws->allocated_vram);
    case RADEON_VRAM_USAGE:
    case RADEON_VRAM_VIS_USAGE: {
+      radv_ps5_bo_reap(ws->queue);
       /* What the whole process holds of the pool, as the kernel's usage
        * counters report what every process holds of VRAM: the title's own
        * memory (an emulator's guest RAM, its heap, its JIT code) shares the

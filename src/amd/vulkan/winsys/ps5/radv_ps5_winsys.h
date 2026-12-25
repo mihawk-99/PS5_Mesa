@@ -181,6 +181,8 @@ VkResult radv_ps5_sync_copy_payloads(struct vk_device *device, uint32_t wait_cou
 /* Direct memory held by every winsys in the process. */
 extern uint64_t radv_ps5_allocated_bytes;
 
+void radv_ps5_bo_reap(struct radv_ps5_queue *queue);
+
 void radv_ps5_bo_init_functions(struct radv_ps5_winsys *ws);
 void radv_ps5_cs_init_functions(struct radv_ps5_winsys *ws);
 
