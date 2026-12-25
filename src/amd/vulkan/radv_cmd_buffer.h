@@ -163,6 +163,7 @@ enum radv_cmd_flush_bits {
    RADV_CMD_FLAG_START_PIPELINE_STATS = 1 << 14,
    RADV_CMD_FLAG_STOP_PIPELINE_STATS = 1 << 15,
    RADV_CMD_FLAG_VGT_STREAMOUT_SYNC = 1 << 16,
+   RADV_CMD_FLAG_PFP_SYNC_ME = 1 << 17,
 
    RADV_CMD_FLUSH_AND_INV_FRAMEBUFFER = (RADV_CMD_FLAG_FLUSH_AND_INV_CB | RADV_CMD_FLAG_FLUSH_AND_INV_CB_META |
                                          RADV_CMD_FLAG_FLUSH_AND_INV_DB | RADV_CMD_FLAG_FLUSH_AND_INV_DB_META),
@@ -408,6 +409,7 @@ struct radv_cmd_state {
    struct radv_meta_saved_state meta;
 
    enum radv_cmd_flush_bits flush_bits;
+   enum radv_cmd_flush_bits barrier_flush_bits;
    unsigned active_occlusion_queries;
    bool perfect_occlusion_queries_enabled;
    unsigned active_pipeline_queries;

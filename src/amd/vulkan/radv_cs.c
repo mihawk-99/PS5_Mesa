@@ -206,11 +206,15 @@ gfx10_cs_emit_cache_flush(struct radv_cmd_stream *cs, enum amd_gfx_level gfx_lev
       radeon_end();
    }
 
+   const bool pfp_sync_me = (flush_bits & (RADV_CMD_FLAG_PFP_SYNC_ME | RADV_CMD_FLAG_INV_ICACHE)) != 0;
+   const uint32_t acquire_engine = pfp_sync_me ? V_581A_PREFETCH_PARSER : V_581A_MICRO_ENGINE;
+
    /* Ignore fields that only modify the behavior of other fields. */
    if (gcr_cntl & C_587_GL2_RANGE & C_587_SEQ & (gfx_level >= GFX12 ? ~0 : C_587_GL1_RANGE)) {
-      ac_emit_cp_acquire_mem(cs->b, gfx_level, cs->hw_ip, V_581A_PREFETCH_PARSER, gcr_cntl);
-   } else if ((cb_db_event || (flush_bits & (RADV_CMD_FLAG_VS_PARTIAL_FLUSH | RADV_CMD_FLAG_PS_PARTIAL_FLUSH |
-                                             RADV_CMD_FLAG_CS_PARTIAL_FLUSH))) &&
+      ac_emit_cp_acquire_mem(cs->b, gfx_level, cs->hw_ip, acquire_engine, gcr_cntl);
+   } else if (pfp_sync_me &&
+              (cb_db_event || (flush_bits & (RADV_CMD_FLAG_VS_PARTIAL_FLUSH | RADV_CMD_FLAG_PS_PARTIAL_FLUSH |
+                                            RADV_CMD_FLAG_CS_PARTIAL_FLUSH))) &&
               !is_mec) {
       /* We need to ensure that PFP waits as well. */
       ac_emit_cp_pfp_sync_me(cs->b, false);
