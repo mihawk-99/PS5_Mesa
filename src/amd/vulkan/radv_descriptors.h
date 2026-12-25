@@ -21,6 +21,7 @@
 #include "radv_sampler.h"
 #include "radv_shader.h"
 #include "radv_video.h"
+#include "sid.h"
 
 #include <vulkan/vulkan.h>
 
@@ -41,6 +42,21 @@ radv_write_texel_buffer_descriptor(unsigned *dst, const VkBufferView _buffer_vie
    }
 
    memcpy(dst, buffer_view->state, RADV_BUFFER_DESC_SIZE);
+}
+
+static ALWAYS_INLINE void
+radv_write_raw_buffer_descriptor_gfx103(void *dst, bool has_desc_resource_level, uint64_t va, uint32_t size)
+{
+   const uint32_t desc[4] = {
+      (uint32_t)va,
+      S_008F04_BASE_ADDRESS_HI(va >> 32),
+      size,
+      S_008F0C_DST_SEL_X(V_008F0C_SQ_SEL_X) | S_008F0C_DST_SEL_Y(V_008F0C_SQ_SEL_Y) |
+         S_008F0C_DST_SEL_Z(V_008F0C_SQ_SEL_Z) | S_008F0C_DST_SEL_W(V_008F0C_SQ_SEL_W) |
+         S_008F0C_FORMAT_GFX10(V_008F0C_GFX10_FORMAT_32_FLOAT) | S_008F0C_OOB_SELECT(V_008F0C_OOB_SELECT_RAW) |
+         S_008F0C_RESOURCE_LEVEL(has_desc_resource_level),
+   };
+   memcpy(dst, desc, sizeof(desc));
 }
 
 static ALWAYS_INLINE void
@@ -65,6 +81,12 @@ radv_write_buffer_descriptor(struct radv_device *device, VkDescriptorType descri
     * we return from vkGetBufferMemoryRequirements) and this allows the shader compiler to create
     * more efficient 8/16-bit buffer accesses.
     */
+   if (likely(pdev->info.gfx_level >= GFX10 && pdev->info.gfx_level < GFX12)) {
+      radv_write_raw_buffer_descriptor_gfx103(dst, pdev->info.compiler_info.has_desc_resource_level, va,
+                                              (uint32_t)align(range, 4));
+      return;
+   }
+
    ac_build_raw_buffer_descriptor(pdev->info.gfx_level, pdev->info.compiler_info.has_desc_resource_level, va,
                                   align(range, 4), dst);
 }

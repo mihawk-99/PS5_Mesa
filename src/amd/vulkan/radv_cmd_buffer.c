@@ -18303,8 +18303,13 @@ radv_set_descriptor_buffer_offsets(struct radv_cmd_buffer *cmd_buffer,
       const uint32_t buffer_idx = pSetDescriptorBufferOffsetsInfo->pBufferIndices[i];
       const uint64_t offset = pSetDescriptorBufferOffsetsInfo->pOffsets[i];
       unsigned idx = i + pSetDescriptorBufferOffsetsInfo->firstSet;
+      const uint64_t new_va = cmd_buffer->descriptor_buffers[buffer_idx] + offset;
 
-      descriptors_state->descriptor_buffers[idx] = cmd_buffer->descriptor_buffers[buffer_idx] + offset;
+      if ((descriptors_state->valid & (1u << idx)) && descriptors_state->sets[idx] == NULL &&
+          descriptors_state->descriptor_buffers[idx] == new_va)
+         continue;
+
+      descriptors_state->descriptor_buffers[idx] = new_va;
 
       radv_set_descriptor_set(cmd_buffer, bind_point, NULL, idx);
    }

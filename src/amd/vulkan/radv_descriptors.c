@@ -106,22 +106,49 @@ radv_GetDescriptorEXT(VkDevice _device, const VkDescriptorGetInfoEXT *pDescripto
 
    switch (pDescriptorInfo->type) {
    case VK_DESCRIPTOR_TYPE_SAMPLER: {
-      radv_write_sampler_descriptor(pDescriptor, *pDescriptorInfo->data.pSampler);
+      if (likely(pDescriptorInfo->data.pSampler && *pDescriptorInfo->data.pSampler)) {
+         radv_write_sampler_descriptor(pDescriptor, *pDescriptorInfo->data.pSampler);
+      } else {
+         memset(pDescriptor, 0, RADV_SAMPLER_DESC_SIZE);
+      }
       break;
+   }
    case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER: {
-      if (pDescriptorInfo->data.pCombinedImageSampler) {
-         VK_FROM_HANDLE(radv_sampler, sampler, pDescriptorInfo->data.pCombinedImageSampler->sampler);
+      const VkDescriptorImageInfo *image_info = pDescriptorInfo->data.pCombinedImageSampler;
+      const uint32_t img_desc_size = radv_get_sampled_image_desc_size(pdev);
+      const uint32_t total_desc_size = radv_get_combined_image_sampler_desc_size(pdev);
 
-         if (sampler->vk.ycbcr_conversion) {
-            radv_write_image_descriptor_ycbcr(device, pDescriptor, pDescriptorInfo->data.pCombinedImageSampler, true);
-         } else {
-            radv_write_image_descriptor(pDescriptor, radv_get_sampled_image_desc_size(pdev), pDescriptorInfo->type,
-                                        pDescriptorInfo->data.pCombinedImageSampler);
-            radv_write_sampler_descriptor((uint32_t *)pDescriptor + radv_get_combined_image_sampler_offset(pdev) / 4,
-                                          pDescriptorInfo->data.pCombinedImageSampler->sampler);
+      if (unlikely(!image_info)) {
+         memset(pDescriptor, 0, total_desc_size);
+         break;
+      }
+
+      VK_FROM_HANDLE(radv_sampler, sampler, image_info->sampler);
+      if (unlikely(sampler && sampler->vk.ycbcr_conversion)) {
+         radv_write_image_descriptor_ycbcr(device, pDescriptor, image_info, true);
+         break;
+      }
+
+      struct radv_image_view *iview = radv_image_view_from_handle(image_info->imageView);
+      if (likely(img_desc_size == 64)) {
+         if (likely(iview))
+            memcpy(pDescriptor, &iview->descriptor, 64);
+         else
+            memset(pDescriptor, 0, 64);
+
+         if (likely(sampler)) {
+            assert(radv_get_combined_image_sampler_offset(pdev) == 80);
+            memcpy((uint8_t *)pDescriptor + 80, sampler->state, RADV_SAMPLER_DESC_SIZE);
          }
       } else {
-         memset(pDescriptor, 0, radv_get_combined_image_sampler_desc_size(pdev));
+         if (likely(iview))
+            memcpy(pDescriptor, &iview->descriptor, 32);
+         else
+            memset(pDescriptor, 0, 32);
+
+         if (likely(sampler))
+            memcpy((uint8_t *)pDescriptor + radv_get_combined_image_sampler_offset(pdev), sampler->state,
+                   RADV_SAMPLER_DESC_SIZE);
       }
       break;
    }
@@ -130,9 +157,20 @@ radv_GetDescriptorEXT(VkDevice _device, const VkDescriptorGetInfoEXT *pDescripto
       const VkDescriptorImageInfo *image_info = pDescriptorInfo->type == VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT
                                                    ? pDescriptorInfo->data.pInputAttachmentImage
                                                    : pDescriptorInfo->data.pSampledImage;
+      const uint32_t img_desc_size = radv_get_sampled_image_desc_size(pdev);
+      struct radv_image_view *iview = image_info ? radv_image_view_from_handle(image_info->imageView) : NULL;
 
-      radv_write_image_descriptor(pDescriptor, radv_get_sampled_image_desc_size(pdev), pDescriptorInfo->type,
-                                  image_info);
+      if (likely(img_desc_size == 64)) {
+         if (likely(iview))
+            memcpy(pDescriptor, &iview->descriptor, 64);
+         else
+            memset(pDescriptor, 0, 64);
+      } else {
+         if (likely(iview))
+            memcpy(pDescriptor, &iview->descriptor, 32);
+         else
+            memset(pDescriptor, 0, 32);
+      }
       break;
    }
    case VK_DESCRIPTOR_TYPE_STORAGE_IMAGE:
@@ -166,7 +204,6 @@ radv_GetDescriptorEXT(VkDevice _device, const VkDescriptorGetInfoEXT *pDescripto
    case VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR:
       radv_write_accel_struct_descriptor(device, pDescriptor, pDescriptorInfo->data.accelerationStructure);
       break;
-   }
    default:
       UNREACHABLE("invalid descriptor type");
    }
