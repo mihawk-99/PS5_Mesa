@@ -7,6 +7,7 @@
 #include "aco_ir.h"
 #include "aco_util.h"
 
+#include <algorithm>
 #include <unordered_map>
 #include <vector>
 
@@ -239,6 +240,7 @@ struct vn_ctx {
    Program* program;
    monotonic_buffer_resource m;
    expr_set expr_values;
+   expr_set permuted;
    aco::unordered_map<uint32_t, Temp> renames;
    std::vector<uint16_t> uses;
 
@@ -249,7 +251,7 @@ struct vn_ctx {
     */
    uint32_t exec_id = 1;
 
-   vn_ctx(Program* program_) : program(program_), m(), expr_values(m), renames(m)
+   vn_ctx(Program* program_) : program(program_), m(), expr_values(m), permuted(m), renames(m)
    {
       static_assert(sizeof(Temp) == 4, "Temp must fit in 32bits");
       unsigned size = 0;
@@ -343,6 +345,20 @@ process_block(vn_ctx& ctx, Block& block)
 {
    std::vector<aco_ptr<Instruction>> new_instructions;
    new_instructions.reserve(block.instructions.size());
+   /* In large wave32 compute blocks, reusing distant lane permutations can
+    * keep hundreds of VGPRs live. Limit reuse of these results to small groups
+    * on RDNA2, where a repeated permute can be cheaper than a scratch spill.
+    * All other expressions keep their usual dominator-tree scope.
+    */
+   constexpr unsigned permute_budget = 40;
+   const bool bound_shuffles =
+      ctx.program->gfx_level == GFX10_3 && ctx.program->stage == compute_cs &&
+      ctx.program->wave_size == 32 && block.instructions.size() >= 2048 &&
+      std::count_if(block.instructions.begin(), block.instructions.end(),
+                    [](const aco_ptr<Instruction>& instr) {
+                       return instr->opcode == aco_opcode::ds_bpermute_b32;
+                    }) >= 128;
+   ctx.permuted.clear();
 
    for (aco_ptr<Instruction>& instr : block.instructions) {
       /* Clean up dead create_vector/split_vector left behind by instruction selection. */
@@ -367,8 +383,10 @@ process_block(vn_ctx& ctx, Block& block)
        * instead of increasing live ranges. This also disables value numbering of call instructions
        * themselves, which is obviously invalid because callees can have side effects.
        */
-      if (instr->isCall())
+      if (instr->isCall()) {
          ctx.expr_values.clear();
+         ctx.permuted.clear();
+      }
 
       /* simple copy-propagation through renaming */
       bool copy_instr =
@@ -386,7 +404,11 @@ process_block(vn_ctx& ctx, Block& block)
       }
 
       instr->pass_flags = ctx.exec_id;
-      std::pair<expr_set::iterator, bool> res = ctx.expr_values.emplace(instr.get(), block.index);
+      const bool limited = bound_shuffles && instr->opcode == aco_opcode::ds_bpermute_b32;
+      expr_set& expressions = limited ? ctx.permuted : ctx.expr_values;
+      if (limited && expressions.size() >= permute_budget)
+         expressions.clear();
+      std::pair<expr_set::iterator, bool> res = expressions.emplace(instr.get(), block.index);
 
       /* if there was already an expression with the same value number */
       if (!res.second) {
@@ -417,8 +439,8 @@ process_block(vn_ctx& ctx, Block& block)
                   orig_instr->definitions[i].setNUW(true);
             }
          } else {
-            ctx.expr_values.erase(res.first);
-            ctx.expr_values.emplace(instr.get(), block.index);
+            expressions.erase(res.first);
+            expressions.emplace(instr.get(), block.index);
             new_instructions.emplace_back(std::move(instr));
          }
       } else {

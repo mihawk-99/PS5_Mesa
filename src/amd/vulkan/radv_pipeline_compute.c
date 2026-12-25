@@ -162,6 +162,16 @@ radv_compute_pipeline_hash(const struct radv_device *device, const VkComputePipe
    _mesa_blake3_init(&ctx);
    radv_pipeline_hash(device, pipeline_layout, &ctx);
    radv_pipeline_hash_shader_stage(create_flags, sinfo, &stage_key, &ctx);
+#ifdef RADV_PS5
+   /* The static console driver can retain its cache UUID across compiler
+    * updates. Refresh explicit wave32 compute binaries for the bounded
+    * permute CSE pass without discarding the graphics pipeline cache.
+    */
+   if (stage_key.subgroup_required_size == RADV_REQUIRED_WAVE32) {
+      const uint32_t wave32_codegen_version = 1;
+      _mesa_blake3_update(&ctx, &wave32_codegen_version, sizeof(wave32_codegen_version));
+   }
+#endif
    _mesa_blake3_final(&ctx, hash);
 }
 
