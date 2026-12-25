@@ -836,10 +836,21 @@ static cnd_t radv_ps5_kick_wanted;
 static bool radv_ps5_kick_pending;
 static once_flag radv_ps5_kick_once = ONCE_FLAG_INIT;
 
+int scePthreadSetprio(pthread_t thread, int prio);
+
 static int
 radv_ps5_kick_body(void *unused)
 {
    (void)unused;
+   /* Pin off guest primary CPUs {0,2,4,6,8,10}, display/flip CPU 5, and
+    * Stage-1 solo CPU 12; run in the GPU/WSI realtime priority band (360) so
+    * guest bursts never delay sceAgcSuspendPoint(). */
+   static const uint64_t k_kick_cpu_mask =
+      (UINT64_C(1) << 11) | (UINT64_C(1) << 9) | (UINT64_C(1) << 7) | (UINT64_C(1) << 3) | (UINT64_C(1) << 1);
+   const pthread_t self = pthread_self();
+   (void)scePthreadSetaffinity(self, k_kick_cpu_mask);
+   (void)scePthreadSetprio(self, 360);
+
    mtx_lock(&radv_ps5_kick_lock);
    for (;;) {
       while (!radv_ps5_kick_pending)
@@ -866,30 +877,59 @@ radv_ps5_kick_start(void)
       thrd_detach(thread);
 }
 
-int
-radv_ps5_submit(uint32_t *words, uint32_t count, volatile uint32_t *marker, uint32_t marker_value)
+static bool radv_ps5_flag_refused;
+
+static int
+radv_ps5_submit_internal(uint32_t *words, uint32_t count, bool flush_cpu, uint64_t pre_flush_ns)
 {
-   (void)marker;
-   (void)marker_value;
-   const uint64_t started = os_time_get_nano();
-   radv_ps5_cpu_flush(words, (size_t)count * sizeof(uint32_t));
-   const uint64_t flushed = os_time_get_nano();
+   uint64_t flush_ns = pre_flush_ns;
+   if (flush_cpu) {
+      const uint64_t started = os_time_get_nano();
+      radv_ps5_cpu_flush(words, (size_t)count * sizeof(uint32_t));
+      flush_ns += os_time_get_nano() - started;
+   }
+   const uint64_t submit_started = os_time_get_nano();
    struct ps5_agc_submit_description description = {
       .words = words,
       .word_count = count,
+      .flag = p_atomic_read(&radv_ps5_flag_refused) ? 0 : 1,
    };
    int32_t result = sceAgcDriverSubmitDcb(&description);
+   if (result != 0 && description.flag != 0) {
+      p_atomic_set(&radv_ps5_flag_refused, true);
+      description.flag = 0;
+      result = sceAgcDriverSubmitDcb(&description);
+   }
    const uint64_t submitted = os_time_get_nano();
-   radv_ps5_submit_ns[0] += flushed - started;
-   radv_ps5_submit_ns[1] += submitted - flushed;
+   radv_ps5_submit_ns[0] += flush_ns;
+   radv_ps5_submit_ns[1] += submitted - submit_started;
    if (result != 0)
       return result;
+   if (description.flag != 0)
+      return 0;
    call_once(&radv_ps5_kick_once, radv_ps5_kick_start);
    mtx_lock(&radv_ps5_kick_lock);
    radv_ps5_kick_pending = true;
    cnd_signal(&radv_ps5_kick_wanted);
    mtx_unlock(&radv_ps5_kick_lock);
    return 0;
+}
+
+int
+radv_ps5_submit(uint32_t *words, uint32_t count, volatile uint32_t *marker, uint32_t marker_value)
+{
+   (void)marker;
+   (void)marker_value;
+   return radv_ps5_submit_internal(words, count, true, 0);
+}
+
+int
+radv_ps5_submit_flushed(uint32_t *words, uint32_t count, volatile uint32_t *marker, uint32_t marker_value,
+                        uint64_t flush_ns)
+{
+   (void)marker;
+   (void)marker_value;
+   return radv_ps5_submit_internal(words, count, false, flush_ns);
 }
 
 void
@@ -1174,6 +1214,14 @@ radv_ps5_submit(uint32_t *words, uint32_t count, volatile uint32_t *marker, uint
    if (marker)
       *marker = marker_value;
    return 0;
+}
+
+int
+radv_ps5_submit_flushed(uint32_t *words, uint32_t count, volatile uint32_t *marker, uint32_t marker_value,
+                        uint64_t flush_ns)
+{
+   (void)flush_ns;
+   return radv_ps5_submit(words, count, marker, marker_value);
 }
 
 void

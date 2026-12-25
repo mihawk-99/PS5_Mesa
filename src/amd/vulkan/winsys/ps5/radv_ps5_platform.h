@@ -114,6 +114,8 @@ void radv_ps5_cpu_flush(const void *address, size_t bytes);
  * been flushed). The words end with a packet that writes marker_value to
  * marker once they have run; the host model writes it at once. */
 int radv_ps5_submit(uint32_t *words, uint32_t count, volatile uint32_t *marker, uint32_t marker_value);
+int radv_ps5_submit_flushed(uint32_t *words, uint32_t count, volatile uint32_t *marker, uint32_t marker_value,
+                            uint64_t flush_ns);
 
 /* The nanoseconds radv_ps5_submit spent since the last call, in the cache
  * flush, in sceAgcDriverSubmitDcb and in sceAgcSuspendPoint (called with the
