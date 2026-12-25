@@ -97,7 +97,10 @@ radv_compile_cs(const struct radv_compiler_info *compiler_info, struct radv_shad
    NIR_PASS(indirect_derefs_lowered, cs_stage->nir, ac_nir_lower_indirect_derefs);
    NIR_PASS(_, cs_stage->nir, nir_lower_vars_to_ssa);
 
-   radv_optimize_nir(cs_stage->nir, cs_stage->key.optimisations_disabled || !indirect_derefs_lowered);
+   if (!indirect_derefs_lowered && !cs_stage->key.optimisations_disabled)
+      radv_optimize_nir_cleanup(cs_stage->nir);
+   else
+      radv_optimize_nir(cs_stage->nir, cs_stage->key.optimisations_disabled);
 
    /* Run the shader info pass. */
    radv_nir_shader_info_init(cs_stage->stage, MESA_SHADER_NONE, &cs_stage->info);
@@ -172,7 +175,7 @@ radv_compute_pipeline_hash(const struct radv_device *device, const VkComputePipe
       const uint32_t wave32_codegen_version = 1;
       _mesa_blake3_update(&ctx, &wave32_codegen_version, sizeof(wave32_codegen_version));
    }
-   const uint32_t m2_codegen_version = 2;
+   const uint32_t m2_codegen_version = 3;
    _mesa_blake3_update(&ctx, &m2_codegen_version, sizeof(m2_codegen_version));
 #endif
    _mesa_blake3_final(&ctx, hash);

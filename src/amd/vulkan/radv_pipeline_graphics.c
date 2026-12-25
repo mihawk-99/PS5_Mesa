@@ -2748,7 +2748,10 @@ radv_graphics_shaders_compile(const struct radv_compiler_info *compiler_info, st
       NIR_PASS(early_indirect_lowered, stages[i].nir, ac_nir_lower_indirect_derefs_early);
       NIR_PASS(_, stages[i].nir, nir_lower_vars_to_ssa);
 
-      radv_optimize_nir(stages[i].nir, stages[i].key.optimisations_disabled || !early_indirect_lowered);
+      if (!early_indirect_lowered && !stages[i].key.optimisations_disabled)
+         radv_optimize_nir_cleanup(stages[i].nir);
+      else
+         radv_optimize_nir(stages[i].nir, stages[i].key.optimisations_disabled);
 
       stages[i].feedback.duration += os_time_get_nano() - stage_start;
    }
@@ -3050,7 +3053,7 @@ radv_graphics_pipeline_hash(const struct radv_device *device, const struct radv_
       }
    }
 
-   const uint32_t m2_codegen_version = 2;
+   const uint32_t m2_codegen_version = 3;
    _mesa_blake3_update(&ctx, &m2_codegen_version, sizeof(m2_codegen_version));
 
    _mesa_blake3_final(&ctx, hash);

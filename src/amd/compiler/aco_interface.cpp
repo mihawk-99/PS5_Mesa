@@ -145,7 +145,7 @@ aco_postprocess_shader(const struct aco_compiler_options* options,
 
    /* Optimization */
    if (!options->optimisations_disabled && !(debug_flags & DEBUG_NO_OPT) &&
-       program->blocks.size() <= 16 && num_instrs <= 300) {
+       (program->gfx_level >= GFX11 ? (program->blocks.size() <= 16 && num_instrs <= 300) : num_instrs <= 64)) {
       optimize_postRA(program.get());
       validate(program.get());
    }
@@ -164,7 +164,7 @@ aco_postprocess_shader(const struct aco_compiler_options* options,
 
    /* Schedule hardware instructions for ILP */
    if (!options->optimisations_disabled && !(debug_flags & DEBUG_NO_SCHED_ILP) &&
-       num_instrs <= 256)
+       (program->gfx_level >= GFX11 ? num_instrs <= 256 : num_instrs <= 64))
       schedule_ilp(program.get());
 
    disable_wqm(program.get());

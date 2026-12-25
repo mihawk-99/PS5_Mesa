@@ -257,6 +257,31 @@ radv_optimize_nir(struct nir_shader *shader, bool optimize_conservatively)
 }
 
 void
+radv_optimize_nir_cleanup(struct nir_shader *shader)
+{
+   NIR_PASS(_, shader, nir_lower_alu_width, vectorize_vec2_16bit, NULL);
+   NIR_PASS(_, shader, nir_opt_fp_math_ctrl);
+   NIR_PASS(_, shader, nir_lower_phis_to_scalar, ac_nir_lower_phis_to_scalar_cb, NULL);
+   NIR_PASS(_, shader, nir_opt_copy_prop);
+   NIR_PASS(_, shader, nir_opt_remove_phis);
+   NIR_PASS(_, shader, nir_opt_dce);
+   NIR_PASS(_, shader, nir_opt_constant_folding);
+   NIR_PASS(_, shader, nir_opt_cse);
+   NIR_PASS(_, shader, nir_opt_algebraic);
+   NIR_PASS(_, shader, nir_opt_undef);
+
+   NIR_PASS(_, shader, nir_opt_shrink_vectors, true);
+   NIR_PASS(_, shader, nir_remove_dead_variables,
+            nir_var_function_temp | nir_var_shader_in | nir_var_shader_out | nir_var_mem_shared, NULL);
+
+   if (shader->info.stage == MESA_SHADER_FRAGMENT && shader->info.fs.uses_discard)
+      NIR_PASS(_, shader, nir_opt_move_discards_to_top);
+
+   nir_function_impl *entrypoint = radv_get_rt_shader_entrypoint(shader);
+   nir_shader_gather_info(shader, entrypoint);
+}
+
+void
 radv_optimize_nir_algebraic_early(nir_shader *nir)
 {
    bool progress = true;
