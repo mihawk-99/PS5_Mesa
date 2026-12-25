@@ -178,6 +178,9 @@ radv_optimize_nir(struct nir_shader *shader, bool optimize_conservatively)
    NIR_PASS(_, shader, nir_opt_fp_math_ctrl);
 
    struct set *skip = _mesa_pointer_set_create(NULL);
+   const unsigned max_iters = optimize_conservatively ? 1 : 2;
+   unsigned iter = 0;
+   bool run_loop_opts = true;
    do {
       progress = false;
 
@@ -190,16 +193,22 @@ radv_optimize_nir(struct nir_shader *shader, bool optimize_conservatively)
       NIR_LOOP_PASS(progress, skip, shader, nir_opt_copy_prop);
       NIR_LOOP_PASS(progress, skip, shader, nir_opt_remove_phis);
       NIR_LOOP_PASS(progress, skip, shader, nir_opt_dce);
-      NIR_LOOP_PASS(progress, skip, shader, nir_opt_dead_cf);
+      bool dead_cf_progress = false;
+      NIR_LOOP_PASS(dead_cf_progress, skip, shader, nir_opt_dead_cf);
+      progress |= dead_cf_progress;
       bool opt_loop_progress = false;
-      NIR_LOOP_PASS_NOT_IDEMPOTENT(opt_loop_progress, skip, shader, nir_opt_loop);
-      if (opt_loop_progress) {
-         progress = true;
-         NIR_LOOP_PASS(progress, skip, shader, nir_opt_copy_prop);
-         NIR_LOOP_PASS(progress, skip, shader, nir_opt_remove_phis);
-         NIR_LOOP_PASS(progress, skip, shader, nir_opt_dce);
+      if (iter == 0 || run_loop_opts) {
+         NIR_LOOP_PASS_NOT_IDEMPOTENT(opt_loop_progress, skip, shader, nir_opt_loop);
+         if (opt_loop_progress) {
+            progress = true;
+            NIR_LOOP_PASS(progress, skip, shader, nir_opt_copy_prop);
+            NIR_LOOP_PASS(progress, skip, shader, nir_opt_remove_phis);
+            NIR_LOOP_PASS(progress, skip, shader, nir_opt_dce);
+         }
       }
-      NIR_LOOP_PASS_NOT_IDEMPOTENT(progress, skip, shader, nir_opt_if, nir_opt_if_optimize_phi_true_false);
+      bool opt_if_progress = false;
+      NIR_LOOP_PASS_NOT_IDEMPOTENT(opt_if_progress, skip, shader, nir_opt_if, nir_opt_if_optimize_phi_true_false);
+      progress |= opt_if_progress;
       NIR_LOOP_PASS(progress, skip, shader, nir_opt_cse);
       NIR_LOOP_PASS(progress, skip, shader, nir_opt_uub, &(nir_opt_uub_options){0});
 
@@ -218,8 +227,8 @@ radv_optimize_nir(struct nir_shader *shader, bool optimize_conservatively)
 
       NIR_LOOP_PASS(progress, skip, shader, nir_opt_undef);
 
-      if (shader->options->max_unroll_iterations) {
-         bool unroll_progess = false;
+      bool unroll_progess = false;
+      if (shader->options->max_unroll_iterations && (iter == 0 || run_loop_opts)) {
          NIR_LOOP_PASS_NOT_IDEMPOTENT(unroll_progess, skip, shader, nir_opt_loop_unroll);
          /* Loop unrolling can add trivial phis for constants defined in the loop,
           * which can break all kinds of validation if they aren't removed immediately.
@@ -229,7 +238,8 @@ radv_optimize_nir(struct nir_shader *shader, bool optimize_conservatively)
             NIR_LOOP_PASS(progress, skip, shader, nir_opt_remove_phis);
          }
       }
-   } while (progress && !optimize_conservatively);
+      run_loop_opts = dead_cf_progress || opt_loop_progress || opt_if_progress || unroll_progess;
+   } while (progress && !optimize_conservatively && ++iter < max_iters);
    _mesa_set_destroy(skip, NULL);
 
    NIR_PASS(progress, shader, nir_opt_shrink_vectors, true);
@@ -251,7 +261,8 @@ radv_optimize_nir_algebraic_early(nir_shader *nir)
 {
    bool progress = true;
    bool had_opt_fp_math_ctrl = false;
-   while (progress) {
+   unsigned iter = 0;
+   while (progress && iter++ < 2) {
       progress = false;
       NIR_PASS(_, nir, nir_opt_copy_prop);
       NIR_PASS(_, nir, nir_opt_dce);
@@ -292,7 +303,8 @@ radv_optimize_nir_algebraic_late(nir_shader *nir)
     */
    bool more_late_algebraic = true;
    struct set *skip = _mesa_pointer_set_create(NULL);
-   while (more_late_algebraic) {
+   unsigned iter = 0;
+   while (more_late_algebraic && iter++ < 2) {
       more_late_algebraic = false;
       NIR_LOOP_PASS_NOT_IDEMPOTENT(more_late_algebraic, skip, nir, nir_opt_algebraic_late);
       NIR_LOOP_PASS(_, skip, nir, nir_opt_constant_folding);

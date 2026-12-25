@@ -1362,13 +1362,13 @@ radv_graphics_shaders_link_varyings(struct radv_shader_stage *stages, enum amd_g
 
       /* Run algebraic optimizations on shaders that changed. */
       if (p & nir_progress_producer) {
-         radv_optimize_nir_algebraic(producer, false, false, gfx_level);
+         radv_optimize_nir_algebraic_early(producer);
          NIR_PASS(_, producer, nir_opt_undef);
 
          highest_changed_producer = i;
       }
       if (p & nir_progress_consumer) {
-         radv_optimize_nir_algebraic(consumer, false, false, gfx_level);
+         radv_optimize_nir_algebraic_early(consumer);
          NIR_PASS(_, consumer, nir_opt_undef);
       }
    }
@@ -2744,10 +2744,11 @@ radv_graphics_shaders_compile(const struct radv_compiler_info *compiler_info, st
    radv_foreach_stage (i, active_nir_stages) {
       int64_t stage_start = os_time_get_nano();
 
-      ac_nir_lower_indirect_derefs_early(stages[i].nir);
+      bool early_indirect_lowered = false;
+      NIR_PASS(early_indirect_lowered, stages[i].nir, ac_nir_lower_indirect_derefs_early);
       NIR_PASS(_, stages[i].nir, nir_lower_vars_to_ssa);
 
-      radv_optimize_nir(stages[i].nir, stages[i].key.optimisations_disabled);
+      radv_optimize_nir(stages[i].nir, stages[i].key.optimisations_disabled || !early_indirect_lowered);
 
       stages[i].feedback.duration += os_time_get_nano() - stage_start;
    }
@@ -3048,6 +3049,9 @@ radv_graphics_pipeline_hash(const struct radv_device *device, const struct radv_
          _mesa_blake3_update(&ctx, &gs_policy, sizeof(gs_policy));
       }
    }
+
+   const uint32_t m2_codegen_version = 2;
+   _mesa_blake3_update(&ctx, &m2_codegen_version, sizeof(m2_codegen_version));
 
    _mesa_blake3_final(&ctx, hash);
 }
