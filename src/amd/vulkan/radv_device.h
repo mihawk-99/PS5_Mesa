@@ -319,6 +319,9 @@ struct radv_device {
 
    bool uses_shadow_regs;
 
+   /* Whether any storage image created on this device has pipe-misaligned metadata. */
+   bool has_noncoherent_storage_image;
+
    struct hash_table *rt_handles;
    simple_mtx_t rt_handles_mtx;
 

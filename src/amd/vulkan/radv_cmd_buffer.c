@@ -7656,17 +7656,20 @@ can_skip_buffer_l2_flushes(struct radv_device *device)
  * use our knowledge of past usage to optimize flushes away.
  */
 
-enum radv_cmd_flush_bits
-radv_src_access_flush(struct radv_cmd_buffer *cmd_buffer, VkPipelineStageFlags2 src_stages, VkAccessFlags2 src_flags,
-                      VkAccessFlags3KHR src3_flags, const struct radv_image *image,
-                      const VkImageSubresourceRange *range)
+static enum radv_cmd_flush_bits
+radv_src_access_flush_internal(struct radv_cmd_buffer *cmd_buffer, VkPipelineStageFlags2 src_stages,
+                               VkAccessFlags2 src_flags, VkAccessFlags3KHR src3_flags, const struct radv_image *image,
+                               const VkImageSubresourceRange *range, bool is_buffer_barrier, bool allow_l2_elision)
 {
    const struct radv_device *device = radv_cmd_buffer_device(cmd_buffer);
 
    src_flags = vk_expand_src_access_flags2(src_stages, src_flags);
 
-   bool has_CB_meta = true, has_DB_meta = true;
+   bool has_CB_meta = !is_buffer_barrier, has_DB_meta = !is_buffer_barrier;
    bool image_is_coherent = image ? radv_image_is_l2_coherent(device, image, range) : false;
+   bool storage_is_coherent =
+      image_is_coherent ||
+      (allow_l2_elision && !image && (is_buffer_barrier || !p_atomic_read(&device->has_noncoherent_storage_image)));
    enum radv_cmd_flush_bits flush_bits = 0;
 
    if (image) {
@@ -7691,7 +7694,7 @@ radv_src_access_flush(struct radv_cmd_buffer *cmd_buffer, VkPipelineStageFlags2 
          }
       }
 
-      if (!image_is_coherent)
+      if (!storage_is_coherent)
          flush_bits |= RADV_CMD_FLAG_INV_L2;
    }
 
@@ -7718,7 +7721,8 @@ radv_src_access_flush(struct radv_cmd_buffer *cmd_buffer, VkPipelineStageFlags2 
    }
 
    if (src_flags & VK_ACCESS_2_TRANSFER_WRITE_BIT) {
-      flush_bits |= RADV_CMD_FLAG_FLUSH_AND_INV_CB | RADV_CMD_FLAG_FLUSH_AND_INV_DB;
+      if (!is_buffer_barrier)
+         flush_bits |= RADV_CMD_FLAG_FLUSH_AND_INV_CB | RADV_CMD_FLAG_FLUSH_AND_INV_DB;
 
       if (!image_is_coherent)
          flush_bits |= RADV_CMD_FLAG_INV_L2;
@@ -7732,15 +7736,23 @@ radv_src_access_flush(struct radv_cmd_buffer *cmd_buffer, VkPipelineStageFlags2 
 }
 
 enum radv_cmd_flush_bits
-radv_dst_access_flush(struct radv_cmd_buffer *cmd_buffer, VkPipelineStageFlags2 dst_stages, VkAccessFlags2 dst_flags,
-                      VkAccessFlags3KHR dst3_flags, const struct radv_image *image,
+radv_src_access_flush(struct radv_cmd_buffer *cmd_buffer, VkPipelineStageFlags2 src_stages, VkAccessFlags2 src_flags,
+                      VkAccessFlags3KHR src3_flags, const struct radv_image *image,
                       const VkImageSubresourceRange *range)
+{
+   return radv_src_access_flush_internal(cmd_buffer, src_stages, src_flags, src3_flags, image, range, false, false);
+}
+
+static enum radv_cmd_flush_bits
+radv_dst_access_flush_internal(struct radv_cmd_buffer *cmd_buffer, VkPipelineStageFlags2 dst_stages,
+                               VkAccessFlags2 dst_flags, VkAccessFlags3KHR dst3_flags, const struct radv_image *image,
+                               const VkImageSubresourceRange *range, bool is_buffer_barrier)
 {
    struct radv_device *device = radv_cmd_buffer_device(cmd_buffer);
    const struct radv_physical_device *pdev = radv_device_physical(device);
-   bool has_CB_meta = true, has_DB_meta = true;
+   bool has_CB_meta = !is_buffer_barrier, has_DB_meta = !is_buffer_barrier;
    enum radv_cmd_flush_bits flush_bits = 0;
-   bool flush_CB = true, flush_DB = true;
+   bool flush_CB = !is_buffer_barrier, flush_DB = !is_buffer_barrier;
    bool image_is_coherent = image ? radv_image_is_l2_coherent(device, image, range) : false;
    bool flush_L2_metadata = false;
 
@@ -7839,6 +7851,14 @@ radv_dst_access_flush(struct radv_cmd_buffer *cmd_buffer, VkPipelineStageFlags2 
    }
 
    return flush_bits;
+}
+
+enum radv_cmd_flush_bits
+radv_dst_access_flush(struct radv_cmd_buffer *cmd_buffer, VkPipelineStageFlags2 dst_stages, VkAccessFlags2 dst_flags,
+                      VkAccessFlags3KHR dst3_flags, const struct radv_image *image,
+                      const VkImageSubresourceRange *range)
+{
+   return radv_dst_access_flush_internal(cmd_buffer, dst_stages, dst_flags, dst3_flags, image, range, false);
 }
 
 void
@@ -10248,6 +10268,7 @@ radv_CmdExecuteCommands(VkCommandBuffer commandBuffer, uint32_t commandBufferCou
       device->ws->cs_execute_secondary(primary_cs->b, secondary_cs->b, allow_ib2);
 
       primary->state.uses_draw_indirect |= secondary->state.uses_draw_indirect;
+      primary->state.rb_noncoherent_dirty |= secondary->state.rb_noncoherent_dirty;
 
       for (uint32_t reg = 0; reg < AC_NUM_ALL_TRACKED_REGS; reg++) {
          if (!BITSET_TEST(secondary_cs->tracked_regs.reg_saved_mask, reg))
@@ -17248,23 +17269,26 @@ radv_emit_cache_flush(struct radv_cmd_buffer *cmd_buffer)
 static enum radv_cmd_flush_bits
 radv_get_src_access_flush(struct radv_cmd_buffer *cmd_buffer, VkPipelineStageFlags2 src_stage_mask,
                           VkAccessFlags2 src_access_mask, const struct radv_image *image,
-                          const VkImageSubresourceRange *range, const void *pNext)
+                          const VkImageSubresourceRange *range, const void *pNext, bool is_buffer_barrier,
+                          bool allow_l2_elision)
 {
    const VkMemoryBarrierAccessFlags3KHR *barrier3 = vk_find_struct_const(pNext, MEMORY_BARRIER_ACCESS_FLAGS_3_KHR);
    const VkAccessFlags3KHR src3_flags = barrier3 ? barrier3->srcAccessMask3 : 0;
 
-   return radv_src_access_flush(cmd_buffer, src_stage_mask, src_access_mask, src3_flags, image, range);
+   return radv_src_access_flush_internal(cmd_buffer, src_stage_mask, src_access_mask, src3_flags, image, range,
+                                         is_buffer_barrier, allow_l2_elision);
 }
 
 static enum radv_cmd_flush_bits
 radv_get_dst_access_flush(struct radv_cmd_buffer *cmd_buffer, VkPipelineStageFlags2 dst_stage_mask,
                           VkAccessFlags2 dst_access_mask, const struct radv_image *image,
-                          const VkImageSubresourceRange *range, const void *pNext)
+                          const VkImageSubresourceRange *range, const void *pNext, bool is_buffer_barrier)
 {
    const VkMemoryBarrierAccessFlags3KHR *barrier3 = vk_find_struct_const(pNext, MEMORY_BARRIER_ACCESS_FLAGS_3_KHR);
    const VkAccessFlags3KHR dst3_flags = barrier3 ? barrier3->dstAccessMask3 : 0;
 
-   return radv_dst_access_flush(cmd_buffer, dst_stage_mask, dst_access_mask, dst3_flags, image, range);
+   return radv_dst_access_flush_internal(cmd_buffer, dst_stage_mask, dst_access_mask, dst3_flags, image, range,
+                                         is_buffer_barrier);
 }
 
 static void
@@ -17282,6 +17306,46 @@ radv_barrier(struct radv_cmd_buffer *cmd_buffer, uint32_t dep_count, const VkDep
    if (cmd_buffer->state.render.active)
       radv_mark_noncoherent_rb(cmd_buffer);
 
+   bool allow_l2_elision = reason != RGP_BARRIER_EXTERNAL_CMD_WAIT_EVENTS &&
+                           can_skip_buffer_l2_flushes(device) &&
+                           !cmd_buffer->state.rb_noncoherent_dirty;
+   if (allow_l2_elision) {
+      VkPipelineStageFlags2 all_dst_stages = 0;
+      VkAccessFlags2 all_dst_flags = 0;
+      for (uint32_t dep_idx = 0; dep_idx < dep_count; dep_idx++) {
+         const VkDependencyInfo *dep_info = &dep_infos[dep_idx];
+         for (uint32_t i = 0; i < dep_info->memoryBarrierCount; i++) {
+            const VkMemoryBarrier2 *b = &dep_info->pMemoryBarriers[i];
+            all_dst_stages |= b->dstStageMask;
+            all_dst_flags |= vk_expand_dst_access_flags2(b->dstStageMask, b->dstAccessMask);
+         }
+         for (uint32_t i = 0; i < dep_info->bufferMemoryBarrierCount; i++) {
+            const VkBufferMemoryBarrier2 *b = &dep_info->pBufferMemoryBarriers[i];
+            all_dst_stages |= b->dstStageMask;
+            all_dst_flags |= vk_expand_dst_access_flags2(b->dstStageMask, b->dstAccessMask);
+         }
+         for (uint32_t i = 0; i < dep_info->imageMemoryBarrierCount; i++) {
+            const VkImageMemoryBarrier2 *b = &dep_info->pImageMemoryBarriers[i];
+            all_dst_stages |= b->dstStageMask;
+            all_dst_flags |= vk_expand_dst_access_flags2(b->dstStageMask, b->dstAccessMask);
+         }
+         const VkMemoryRangeBarriersInfoKHR *mem_barriers_info =
+            vk_find_struct_const(dep_info->pNext, MEMORY_RANGE_BARRIERS_INFO_KHR);
+         if (mem_barriers_info) {
+            for (uint32_t i = 0; i < mem_barriers_info->memoryRangeBarrierCount; i++) {
+               const VkMemoryRangeBarrierKHR *b = &mem_barriers_info->pMemoryRangeBarriers[i];
+               all_dst_stages |= b->dstStageMask;
+               all_dst_flags |= vk_expand_dst_access_flags2(b->dstStageMask, b->dstAccessMask);
+            }
+         }
+      }
+      if ((all_dst_stages & VK_PIPELINE_STAGE_2_HOST_BIT) ||
+          (all_dst_flags & (VK_ACCESS_2_HOST_READ_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT |
+                            VK_ACCESS_2_CONDITIONAL_RENDERING_READ_BIT_EXT))) {
+         allow_l2_elision = false;
+      }
+   }
+
    radv_describe_barrier_start(cmd_buffer, reason);
 
    for (uint32_t dep_idx = 0; dep_idx < dep_count; dep_idx++) {
@@ -17291,20 +17355,20 @@ radv_barrier(struct radv_cmd_buffer *cmd_buffer, uint32_t dep_count, const VkDep
          const VkMemoryBarrier2 *barrier = &dep_info->pMemoryBarriers[i];
          src_stage_mask |= barrier->srcStageMask;
          src_flush_bits |= radv_get_src_access_flush(cmd_buffer, barrier->srcStageMask, barrier->srcAccessMask, NULL,
-                                                     NULL, barrier->pNext);
+                                                     NULL, barrier->pNext, false, allow_l2_elision);
          dst_stage_mask |= barrier->dstStageMask;
          dst_flush_bits |= radv_get_dst_access_flush(cmd_buffer, barrier->dstStageMask, barrier->dstAccessMask, NULL,
-                                                     NULL, barrier->pNext);
+                                                     NULL, barrier->pNext, false);
       }
 
       for (uint32_t i = 0; i < dep_info->bufferMemoryBarrierCount; i++) {
          const VkBufferMemoryBarrier2 *barrier = &dep_info->pBufferMemoryBarriers[i];
          src_stage_mask |= barrier->srcStageMask;
          src_flush_bits |= radv_get_src_access_flush(cmd_buffer, barrier->srcStageMask, barrier->srcAccessMask, NULL,
-                                                     NULL, barrier->pNext);
+                                                     NULL, barrier->pNext, true, allow_l2_elision);
          dst_stage_mask |= barrier->dstStageMask;
          dst_flush_bits |= radv_get_dst_access_flush(cmd_buffer, barrier->dstStageMask, barrier->dstAccessMask, NULL,
-                                                     NULL, barrier->pNext);
+                                                     NULL, barrier->pNext, true);
       }
 
       for (uint32_t i = 0; i < dep_info->imageMemoryBarrierCount; i++) {
@@ -17313,10 +17377,10 @@ radv_barrier(struct radv_cmd_buffer *cmd_buffer, uint32_t dep_count, const VkDep
 
          src_stage_mask |= barrier->srcStageMask;
          src_flush_bits |= radv_get_src_access_flush(cmd_buffer, barrier->srcStageMask, barrier->srcAccessMask, image,
-                                                     &barrier->subresourceRange, barrier->pNext);
+                                                     &barrier->subresourceRange, barrier->pNext, false, false);
          dst_stage_mask |= barrier->dstStageMask;
          dst_flush_bits |= radv_get_dst_access_flush(cmd_buffer, barrier->dstStageMask, barrier->dstAccessMask, image,
-                                                     &barrier->subresourceRange, barrier->pNext);
+                                                     &barrier->subresourceRange, barrier->pNext, false);
       }
 
       has_image_transitions |= dep_info->imageMemoryBarrierCount > 0;
@@ -17329,10 +17393,10 @@ radv_barrier(struct radv_cmd_buffer *cmd_buffer, uint32_t dep_count, const VkDep
 
             src_stage_mask |= barrier->srcStageMask;
             src_flush_bits |= radv_get_src_access_flush(cmd_buffer, barrier->srcStageMask, barrier->srcAccessMask, NULL,
-                                                        NULL, barrier->pNext);
+                                                        NULL, barrier->pNext, false, allow_l2_elision);
             dst_stage_mask |= barrier->dstStageMask;
             dst_flush_bits |= radv_get_dst_access_flush(cmd_buffer, barrier->dstStageMask, barrier->dstAccessMask, NULL,
-                                                        NULL, barrier->pNext);
+                                                        NULL, barrier->pNext, false);
          }
       }
    }

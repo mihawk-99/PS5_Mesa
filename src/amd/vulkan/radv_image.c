@@ -1169,10 +1169,14 @@ radv_image_get_first_mip_pipe_misaligned(const struct radv_device *device, const
 }
 
 static void
-radv_image_init_first_mip_pipe_misaligned(const struct radv_device *device, struct radv_image *image)
+radv_image_init_first_mip_pipe_misaligned(struct radv_device *device, struct radv_image *image)
 {
    for (uint32_t i = 0; i < image->plane_count; i++) {
       image->planes[i].first_mip_pipe_misaligned = radv_image_get_first_mip_pipe_misaligned(device, image, i);
+      if ((image->vk.usage & VK_IMAGE_USAGE_2_STORAGE_BIT_KHR) &&
+          image->planes[i].first_mip_pipe_misaligned != UINT32_MAX) {
+         p_atomic_set(&device->has_noncoherent_storage_image, true);
+      }
    }
 }
 
