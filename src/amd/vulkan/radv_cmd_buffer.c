@@ -17321,22 +17321,35 @@ radv_barrier(struct radv_cmd_buffer *cmd_buffer, uint32_t dep_count, const VkDep
       cmd_buffer->state.flush_bits & ~cmd_buffer->state.barrier_flush_bits;
    VkPipelineStageFlags2 all_dst_stages = 0;
    VkAccessFlags2 all_dst_flags = 0;
+   bool needs_pfp_vertex_input = false;
    for (uint32_t dep_idx = 0; dep_idx < dep_count; dep_idx++) {
       const VkDependencyInfo *dep_info = &dep_infos[dep_idx];
       for (uint32_t i = 0; i < dep_info->memoryBarrierCount; i++) {
          const VkMemoryBarrier2 *b = &dep_info->pMemoryBarriers[i];
+         const VkAccessFlags2 dst_flags = vk_expand_dst_access_flags2(b->dstStageMask, b->dstAccessMask);
          all_dst_stages |= b->dstStageMask;
-         all_dst_flags |= vk_expand_dst_access_flags2(b->dstStageMask, b->dstAccessMask);
+         all_dst_flags |= dst_flags;
+         if ((b->dstStageMask & VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT) &&
+             (dst_flags == 0 || (dst_flags & ~VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT)))
+            needs_pfp_vertex_input = true;
       }
       for (uint32_t i = 0; i < dep_info->bufferMemoryBarrierCount; i++) {
          const VkBufferMemoryBarrier2 *b = &dep_info->pBufferMemoryBarriers[i];
+         const VkAccessFlags2 dst_flags = vk_expand_dst_access_flags2(b->dstStageMask, b->dstAccessMask);
          all_dst_stages |= b->dstStageMask;
-         all_dst_flags |= vk_expand_dst_access_flags2(b->dstStageMask, b->dstAccessMask);
+         all_dst_flags |= dst_flags;
+         if ((b->dstStageMask & VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT) &&
+             (dst_flags == 0 || (dst_flags & ~VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT)))
+            needs_pfp_vertex_input = true;
       }
       for (uint32_t i = 0; i < dep_info->imageMemoryBarrierCount; i++) {
          const VkImageMemoryBarrier2 *b = &dep_info->pImageMemoryBarriers[i];
+         const VkAccessFlags2 dst_flags = vk_expand_dst_access_flags2(b->dstStageMask, b->dstAccessMask);
          all_dst_stages |= b->dstStageMask;
-         all_dst_flags |= vk_expand_dst_access_flags2(b->dstStageMask, b->dstAccessMask);
+         all_dst_flags |= dst_flags;
+         if ((b->dstStageMask & VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT) &&
+             (dst_flags == 0 || (dst_flags & ~VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT)))
+            needs_pfp_vertex_input = true;
       }
       has_image_transitions |= dep_info->imageMemoryBarrierCount > 0;
       const VkMemoryRangeBarriersInfoKHR *mem_barriers_info =
@@ -17344,8 +17357,12 @@ radv_barrier(struct radv_cmd_buffer *cmd_buffer, uint32_t dep_count, const VkDep
       if (mem_barriers_info) {
          for (uint32_t i = 0; i < mem_barriers_info->memoryRangeBarrierCount; i++) {
             const VkMemoryRangeBarrierKHR *b = &mem_barriers_info->pMemoryRangeBarriers[i];
+            const VkAccessFlags2 dst_flags = vk_expand_dst_access_flags2(b->dstStageMask, b->dstAccessMask);
             all_dst_stages |= b->dstStageMask;
-            all_dst_flags |= vk_expand_dst_access_flags2(b->dstStageMask, b->dstAccessMask);
+            all_dst_flags |= dst_flags;
+            if ((b->dstStageMask & VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT) &&
+                (dst_flags == 0 || (dst_flags & ~VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT)))
+               needs_pfp_vertex_input = true;
          }
       }
    }
@@ -17355,17 +17372,20 @@ radv_barrier(struct radv_cmd_buffer *cmd_buffer, uint32_t dep_count, const VkDep
                            !cmd_buffer->state.rb_noncoherent_dirty;
    if ((all_dst_stages & VK_PIPELINE_STAGE_2_HOST_BIT) ||
        (all_dst_flags & (VK_ACCESS_2_HOST_READ_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT |
-                         VK_ACCESS_2_CONDITIONAL_RENDERING_READ_BIT_EXT))) {
+                         VK_ACCESS_2_INDEX_READ_BIT | VK_ACCESS_2_CONDITIONAL_RENDERING_READ_BIT_EXT)) ||
+       ((all_dst_stages & ~(VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT | VK_PIPELINE_STAGE_2_NONE)) == 0 &&
+        all_dst_flags == 0)) {
       allow_l2_elision = false;
    }
 
    const bool needs_pfp_sync =
       has_image_transitions || reason == RGP_BARRIER_EXTERNAL_CMD_WAIT_EVENTS || non_barrier_bits != 0 ||
+      needs_pfp_vertex_input ||
       (all_dst_stages & (VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT |
                          VK_PIPELINE_STAGE_2_CONDITIONAL_RENDERING_BIT_EXT |
                          VK_PIPELINE_STAGE_2_TRANSFORM_FEEDBACK_BIT_EXT |
                          VK_PIPELINE_STAGE_2_COMMAND_PREPROCESS_BIT_EXT | VK_PIPELINE_STAGE_2_HOST_BIT |
-                         VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT)) ||
+                         VK_PIPELINE_STAGE_2_ALL_GRAPHICS_BIT | VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT)) ||
       (all_dst_flags & (VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT |
                         VK_ACCESS_2_CONDITIONAL_RENDERING_READ_BIT_EXT |
                         VK_ACCESS_2_TRANSFORM_FEEDBACK_WRITE_BIT_EXT |
