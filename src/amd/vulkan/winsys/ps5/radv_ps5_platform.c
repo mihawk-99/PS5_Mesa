@@ -837,6 +837,7 @@ static bool radv_ps5_kick_pending;
 static once_flag radv_ps5_kick_once = ONCE_FLAG_INIT;
 
 int scePthreadSetprio(pthread_t thread, int prio);
+int32_t scePthreadSetaffinity(pthread_t thread, uint64_t mask);
 
 static int
 radv_ps5_kick_body(void *unused)
