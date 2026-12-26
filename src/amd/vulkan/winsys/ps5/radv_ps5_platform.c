@@ -877,8 +877,6 @@ radv_ps5_kick_start(void)
       thrd_detach(thread);
 }
 
-static bool radv_ps5_flag_refused;
-
 static int
 radv_ps5_submit_internal(uint32_t *words, uint32_t count, bool flush_cpu, uint64_t pre_flush_ns)
 {
@@ -889,24 +887,20 @@ radv_ps5_submit_internal(uint32_t *words, uint32_t count, bool flush_cpu, uint64
       flush_ns += os_time_get_nano() - started;
    }
    const uint64_t submit_started = os_time_get_nano();
+   /* PS5_Vulkan R68: flag=1 is accepted by PS5 Pro without starting the GPU
+    * promptly; sceAgcSuspendPoint() is ALWAYS required after SubmitDcb or the
+    * submission stalls until the next 120 Hz display refresh (+8.34 ms). */
    struct ps5_agc_submit_description description = {
       .words = words,
       .word_count = count,
-      .flag = p_atomic_read(&radv_ps5_flag_refused) ? 0 : 1,
+      .flag = 0,
    };
-   int32_t result = sceAgcDriverSubmitDcb(&description);
-   if (result != 0 && description.flag != 0) {
-      p_atomic_set(&radv_ps5_flag_refused, true);
-      description.flag = 0;
-      result = sceAgcDriverSubmitDcb(&description);
-   }
+   const int32_t result = sceAgcDriverSubmitDcb(&description);
    const uint64_t submitted = os_time_get_nano();
    radv_ps5_submit_ns[0] += flush_ns;
    radv_ps5_submit_ns[1] += submitted - submit_started;
    if (result != 0)
       return result;
-   if (description.flag != 0)
-      return 0;
    call_once(&radv_ps5_kick_once, radv_ps5_kick_start);
    mtx_lock(&radv_ps5_kick_lock);
    radv_ps5_kick_pending = true;

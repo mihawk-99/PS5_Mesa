@@ -3048,7 +3048,7 @@ radv_graphics_pipeline_hash(const struct radv_device *device, const struct radv_
          /* Distinguish GS pipelines under the GC 10.1.3 compute-GS routing
           * policy (and RADV_PS5_GS_COMPUTE override) so stale cached binaries
           * never bypass radv_gs_compute_wanted(). */
-         const uint32_t gs_policy = debug_get_bool_option("RADV_PS5_GS_COMPUTE", false) ? 4u : 3u;
+         const uint32_t gs_policy = debug_get_bool_option("RADV_PS5_GS_COMPUTE", false) ? 6u : 5u;
          _mesa_blake3_update(&ctx, &gs_policy, sizeof(gs_policy));
       }
    }

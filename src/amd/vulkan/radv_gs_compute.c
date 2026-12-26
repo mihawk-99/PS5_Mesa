@@ -29,50 +29,51 @@
 #include "vk_shader_module.h"
 
 static bool
-gs_is_simple_tri_passthrough(const nir_shader *gs)
+gs_is_non_amplifying_tri_ngg_safe(const nir_shader *gs)
 {
    if (gs->xfb_info || gs->info.gs.invocations > 1 || gs->info.gs.input_primitive != MESA_PRIM_TRIANGLES ||
-       gs->info.gs.output_primitive != MESA_PRIM_TRIANGLE_STRIP || gs->info.gs.vertices_out != 3)
+       gs->info.gs.output_primitive != MESA_PRIM_TRIANGLE_STRIP ||
+       gs->info.gs.vertices_out < 1 || gs->info.gs.vertices_out > 3)
       return false;
 
-   /* radv_gs_compute_wanted runs before nir_lower_gs_intrinsics, so
-    * nir_gs_count_vertices_and_primitives always returns -1. Walk the raw
-    * emit_vertex / end_primitive intrinsics to confirm exactly one
-    * unconditional stream-0 triangle is emitted on every path. */
+   /* radv_gs_compute_wanted runs before nir_lower_gs_intrinsics and
+    * radv_optimize_nir. Confirm every emit_vertex / end_primitive targets
+    * stream 0 only and never executes inside a loop. Conditional 0-or-1
+    * triangle culling GSes (including dead epilogues) are safe on GC 10.1.3
+    * NGG because vertices_out <= 3 stays strictly below the 256-vertex NGG
+    * workgroup ceiling and has_ngg_fully_culled_bug is active on PS5. */
    nir_function_impl *impl = nir_shader_get_entrypoint((nir_shader *)gs);
-   unsigned emits = 0;
-   unsigned ends = 0;
+   bool has_emit = false;
    nir_foreach_block (block, impl) {
-      const bool top_level = block->cf_node.parent == &impl->cf_node;
-      nir_foreach_instr (instr, block) {
-         if (instr->type == nir_instr_type_jump) {
-            const nir_jump_instr *jump = nir_instr_as_jump(instr);
-            if (!top_level && (jump->type == nir_jump_return || jump->type == nir_jump_halt))
-               return false;
-            continue;
+      bool in_loop = false;
+      for (nir_cf_node *p = block->cf_node.parent; p != NULL; p = p->parent) {
+         if (p->type == nir_cf_node_loop) {
+            in_loop = true;
+            break;
          }
+      }
+      nir_foreach_instr (instr, block) {
          if (instr->type != nir_instr_type_intrinsic)
             continue;
          const nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
          switch (intr->intrinsic) {
          case nir_intrinsic_emit_vertex:
          case nir_intrinsic_emit_vertex_with_counter:
-            if (!top_level || nir_intrinsic_stream_id(intr) != 0)
+            if (in_loop || nir_intrinsic_stream_id(intr) != 0)
                return false;
-            emits++;
+            has_emit = true;
             break;
          case nir_intrinsic_end_primitive:
          case nir_intrinsic_end_primitive_with_counter:
-            if (!top_level || nir_intrinsic_stream_id(intr) != 0)
+            if (in_loop || nir_intrinsic_stream_id(intr) != 0)
                return false;
-            ends++;
             break;
          default:
             break;
          }
       }
    }
-   return emits == 3 && ends == 1;
+   return has_emit;
 }
 
 bool
@@ -90,12 +91,13 @@ radv_gs_compute_wanted(const struct radv_compiler_info *compiler_info, const str
    if (tess && (!stages[MESA_SHADER_TESS_CTRL].nir || !stages[MESA_SHADER_TESS_EVAL].nir))
       return false;
 
-   /* On PS5 (GC 10.1.3, no legacy GS), simple constant-count triangle
-    * passthrough GSes run reliably on NGG, while dynamic, amplifying,
-    * multi-invocation, non-triangle, or tessellated GSes can hang GE/SPI on
-    * GC 10.1.3 NGG or exceed NGG's 256-vertex subgroup ceiling. Route all
-    * non-passthrough GSes and GS transform feedback through poly compute GS. */
-   if (tess || !gs_is_simple_tri_passthrough(gs))
+   /* On PS5 (GC 10.1.3, no legacy GS), non-amplifying, single-invocation
+    * stream-0 triangle GSes (vertices_out <= 3, including conditional
+    * 0-or-1-triangle culling GSes) run natively on NGG with the
+    * has_ngg_fully_culled_bug workaround. Route amplifying, multi-invocation,
+    * multi-stream, non-triangle, XFB, or tessellated GSes through poly
+    * compute GS. */
+   if (tess || !gs_is_non_amplifying_tri_ngg_safe(gs))
       return true;
 
    return debug_get_bool_option("RADV_PS5_GS_COMPUTE", false);

@@ -119,7 +119,7 @@ radv_ps5_queue_wait_seq(struct radv_ps5_queue *queue, uint64_t seq, uint64_t abs
       if (now < spin_until)
          __builtin_ia32_pause();
       else
-         radv_ps5_sleep_us(1000);
+         radv_ps5_sleep_us(100);
    }
 }
 

@@ -89,9 +89,18 @@ struct MoveState {
    Instruction* current;
    bool improved_rar;
 
-   std::vector<bool> depends_on;
+   std::vector<uint32_t> depends_on_gen;
+   uint32_t cur_gen = 0;
    aco::unordered_map<uint32_t, int> rar_dependencies; /* temp-id -> index relative to insert_idx */
    MoveState() : rar_dependencies(m) {}
+
+   void reset_depends_on()
+   {
+      if (++cur_gen == 0) {
+         std::fill(depends_on_gen.begin(), depends_on_gen.end(), 0u);
+         cur_gen = 1;
+      }
+   }
 
    /* for moving instructions before the current instruction to after it */
    DownwardsCursor downwards_init(int current_idx, bool improved_rar);
@@ -165,13 +174,13 @@ MoveState::downwards_init(int current_idx, bool improved_rar_)
 {
    improved_rar = improved_rar_;
 
-   std::fill(depends_on.begin(), depends_on.end(), false);
+   reset_depends_on();
    if (improved_rar)
       rar_dependencies.clear();
 
    for (const Operand& op : current->operands) {
       if (op.isTemp()) {
-         depends_on[op.tempId()] = true;
+         depends_on_gen[op.tempId()] = cur_gen;
          if (improved_rar && op.isFirstKill())
             rar_dependencies[op.tempId()] = -1;
       }
@@ -189,7 +198,7 @@ MoveResult
 MoveState::downwards_check_deps(Instruction* instr, Temp* rar_dep)
 {
    for (const Definition& def : instr->definitions) {
-      if (def.isTemp() && depends_on[def.tempId()])
+      if (def.isTemp() && depends_on_gen[def.tempId()] == cur_gen)
          return move_fail_ssa;
    }
 
@@ -197,7 +206,7 @@ MoveState::downwards_check_deps(Instruction* instr, Temp* rar_dep)
       if (!op.isTemp() || op.isKill())
          continue;
 
-      if (!improved_rar && depends_on[op.tempId()])
+      if (!improved_rar && depends_on_gen[op.tempId()] == cur_gen)
          return move_fail_rar;
 
       if (improved_rar && rar_dependencies.count(op.tempId())) {
@@ -389,7 +398,7 @@ MoveState::downwards_skip(DownwardsCursor& cursor)
 
    for (const Operand& op : instr->operands) {
       if (op.isTemp()) {
-         depends_on[op.tempId()] = true;
+         depends_on_gen[op.tempId()] = cur_gen;
          if (improved_rar && op.isFirstKill())
             rar_dependencies[op.tempId()] = cursor.source_idx - cursor.insert_idx;
       }
@@ -422,12 +431,12 @@ MoveState::upwards_init(int source_idx, bool improved_rar_)
 {
    improved_rar = improved_rar_;
 
-   std::fill(depends_on.begin(), depends_on.end(), false);
+   reset_depends_on();
    rar_dependencies.clear();
 
    for (const Definition& def : current->definitions) {
       if (def.isTemp())
-         depends_on[def.tempId()] = true;
+         depends_on_gen[def.tempId()] = cur_gen;
    }
 
    return UpwardsCursor(source_idx);
@@ -438,7 +447,7 @@ MoveState::upwards_check_deps(UpwardsCursor& cursor)
 {
    aco_ptr<Instruction>& instr = block->instructions[cursor.source_idx];
    for (const Operand& op : instr->operands) {
-      if (op.isTemp() && depends_on[op.tempId()])
+      if (op.isTemp() && depends_on_gen[op.tempId()] == cur_gen)
          return false;
    }
    return true;
@@ -460,7 +469,7 @@ MoveState::upwards_move(UpwardsCursor& cursor)
 
    aco_ptr<Instruction>& instr = block->instructions[cursor.source_idx];
    for (const Operand& op : instr->operands) {
-      if (op.isTemp() && depends_on[op.tempId()])
+      if (op.isTemp() && depends_on_gen[op.tempId()] == cur_gen)
          return move_fail_ssa;
    }
 
@@ -505,7 +514,7 @@ MoveState::upwards_skip(UpwardsCursor& cursor)
       aco_ptr<Instruction>& instr = block->instructions[cursor.source_idx];
       for (const Definition& def : instr->definitions) {
          if (def.isTemp())
-            depends_on[def.tempId()] = true;
+            depends_on_gen[def.tempId()] = cur_gen;
       }
       for (const Operand& op : instr->operands) {
          if (op.isTemp())
@@ -1079,7 +1088,7 @@ schedule_VMEM(sched_ctx& ctx, Block* block, Instruction* current, int idx)
          /* don't move up dependencies of other VMEM instructions */
          for (const Definition& def : candidate->definitions) {
             if (def.isTemp())
-               ctx.mv.depends_on[def.tempId()] = true;
+               ctx.mv.depends_on_gen[def.tempId()] = ctx.mv.cur_gen;
          }
       }
 
@@ -1420,7 +1429,7 @@ schedule_program(Program* program)
    sched_ctx ctx;
    ctx.gfx_level = program->gfx_level;
    ctx.program = program;
-   ctx.mv.depends_on.resize(program->peekAllocationId());
+   ctx.mv.depends_on_gen.resize(program->peekAllocationId(), 0u);
 
    const int wave_factor = program->gfx_level >= GFX10 ? 2 : 1;
    const int wave_minimum = std::max<int>(program->min_waves, 4 * wave_factor);
