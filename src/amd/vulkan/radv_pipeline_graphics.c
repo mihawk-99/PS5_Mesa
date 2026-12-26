@@ -3054,7 +3054,7 @@ radv_graphics_pipeline_hash(const struct radv_device *device, const struct radv_
    }
 
 #ifdef RADV_PS5
-   const uint32_t m2_codegen_version = 4;
+   const uint32_t m2_codegen_version = 5;
    _mesa_blake3_update(&ctx, &m2_codegen_version, sizeof(m2_codegen_version));
 #endif
 

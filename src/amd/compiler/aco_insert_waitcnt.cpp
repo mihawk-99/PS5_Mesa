@@ -232,6 +232,9 @@ struct wait_ctx {
    uint32_t nonzero = 0;
    bool pending_flat_lgkm = false;
    bool pending_flat_vm = false;
+#ifdef RADV_PS5
+   bool pending_lds_atomic64 = false;
+#endif
 
    barrier_info bar[num_barrier_infos];
    uint8_t bar_nonempty = 0;
@@ -247,6 +250,10 @@ struct wait_ctx {
    {
       bool changed = (other->pending_flat_lgkm && !pending_flat_lgkm) ||
                      (other->pending_flat_vm && !pending_flat_vm) || (~nonzero & other->nonzero);
+#ifdef RADV_PS5
+      changed |= (other->pending_lds_atomic64 && !pending_lds_atomic64);
+      pending_lds_atomic64 |= other->pending_lds_atomic64;
+#endif
 
       nonzero |= other->nonzero;
       pending_flat_lgkm |= other->pending_flat_lgkm;
@@ -617,6 +624,19 @@ kill(wait_imm& imm, depctr_wait& depctr, Instruction* instr, wait_ctx& ctx,
 
    finish_barriers(ctx, imm, depctr, instr, sync_info);
 
+#ifdef RADV_PS5
+   /* GC 10.1.3 (PS5) can observe stale LDS values when a 64-bit LDS atomic is
+    * followed by another DS/barrier operation in the same wave32 workgroup
+    * because ACO elides lgkmcnt(0) for same-workgroup LDS ordering. Drain
+    * lgkmcnt before the next LDS/barrier instruction after any 64-bit LDS atomic.
+    */
+   if (ctx.pending_lds_atomic64 &&
+       (instr->isDS() || instr->isBarrier() ||
+        (instr->isFlatLike() && instr->flatlike().may_use_lds))) {
+      imm.lgkm = 0;
+   }
+#endif
+
    if (!imm.empty() || !depctr.empty()) {
       if (ctx.pending_flat_vm && imm.vm != wait_imm::unset_counter)
          imm.vm = 0;
@@ -646,8 +666,12 @@ kill(wait_imm& imm, depctr_wait& depctr, Instruction* instr, wait_ctx& ctx,
 
    if (imm.vm == 0)
       ctx.pending_flat_vm = false;
-   if (imm.lgkm == 0)
+   if (imm.lgkm == 0) {
       ctx.pending_flat_lgkm = false;
+#ifdef RADV_PS5
+      ctx.pending_lds_atomic64 = false;
+#endif
+   }
 }
 
 void
@@ -833,6 +857,68 @@ gen(Instruction* instr, wait_ctx& ctx)
       update_counters(ctx, ds.gds ? event_gds : event_lds, instr, ds.sync);
       if (ds.gds)
          update_counters(ctx, event_gds_gpr_lock, instr);
+#ifdef RADV_PS5
+      if (!ds.gds) {
+         switch (instr->opcode) {
+         case aco_opcode::ds_add_u64:
+         case aco_opcode::ds_add_rtn_u64:
+         case aco_opcode::ds_add_src2_u64:
+         case aco_opcode::ds_sub_u64:
+         case aco_opcode::ds_sub_rtn_u64:
+         case aco_opcode::ds_sub_src2_u64:
+         case aco_opcode::ds_rsub_u64:
+         case aco_opcode::ds_rsub_rtn_u64:
+         case aco_opcode::ds_rsub_src2_u64:
+         case aco_opcode::ds_inc_u64:
+         case aco_opcode::ds_inc_rtn_u64:
+         case aco_opcode::ds_inc_src2_u64:
+         case aco_opcode::ds_dec_u64:
+         case aco_opcode::ds_dec_rtn_u64:
+         case aco_opcode::ds_dec_src2_u64:
+         case aco_opcode::ds_min_i64:
+         case aco_opcode::ds_min_rtn_i64:
+         case aco_opcode::ds_min_src2_i64:
+         case aco_opcode::ds_max_i64:
+         case aco_opcode::ds_max_rtn_i64:
+         case aco_opcode::ds_max_src2_i64:
+         case aco_opcode::ds_min_u64:
+         case aco_opcode::ds_min_rtn_u64:
+         case aco_opcode::ds_min_src2_u64:
+         case aco_opcode::ds_max_u64:
+         case aco_opcode::ds_max_rtn_u64:
+         case aco_opcode::ds_max_src2_u64:
+         case aco_opcode::ds_min_f64:
+         case aco_opcode::ds_min_rtn_f64:
+         case aco_opcode::ds_min_src2_f64:
+         case aco_opcode::ds_max_f64:
+         case aco_opcode::ds_max_rtn_f64:
+         case aco_opcode::ds_max_src2_f64:
+         case aco_opcode::ds_and_b64:
+         case aco_opcode::ds_and_rtn_b64:
+         case aco_opcode::ds_and_src2_b64:
+         case aco_opcode::ds_or_b64:
+         case aco_opcode::ds_or_rtn_b64:
+         case aco_opcode::ds_or_src2_b64:
+         case aco_opcode::ds_xor_b64:
+         case aco_opcode::ds_xor_rtn_b64:
+         case aco_opcode::ds_xor_src2_b64:
+         case aco_opcode::ds_mskor_b64:
+         case aco_opcode::ds_mskor_rtn_b64:
+         case aco_opcode::ds_cmpst_b64:
+         case aco_opcode::ds_cmpst_rtn_b64:
+         case aco_opcode::ds_cmpst_f64:
+         case aco_opcode::ds_cmpst_rtn_f64:
+         case aco_opcode::ds_wrxchg_rtn_b64:
+         case aco_opcode::ds_wrxchg2_rtn_b64:
+         case aco_opcode::ds_wrxchg2st64_rtn_b64:
+         case aco_opcode::ds_condxchg32_rtn_b64:
+            ctx.pending_lds_atomic64 = true;
+            break;
+         default:
+            break;
+         }
+      }
+#endif
 
       for (auto& definition : instr->definitions)
          insert_wait_entry(ctx, definition, ds.gds ? event_gds : event_lds);
