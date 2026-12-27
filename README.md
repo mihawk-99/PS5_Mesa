@@ -33,6 +33,12 @@ the console's VideoOut. It opens the output once per process, flips at vblank,
 and switches to 119.88 Hz where the title declares it and the display really
 refreshes at it (it measures, and goes back to 59.94 Hz otherwise).
 
+With `VK_EXT_swapchain_colorspace` enabled, a title that declares HDR10 in
+`param.json` can request `VK_FORMAT_A2B10G10R10_UNORM_PACK32` with
+`VK_COLOR_SPACE_HDR10_ST2084_EXT` on a compatible output. The application
+supplies BT.2020 PQ pixels. VideoOut keeps up to three sets of buffers, so
+each HDR resolution reserves space for an SDR fallback at the same size.
+
 ## Where RADV changes
 
 Each change is general Vulkan behaviour for any application, not a case for one
