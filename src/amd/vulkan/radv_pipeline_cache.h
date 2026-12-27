@@ -21,6 +21,7 @@ struct radv_pipeline;
 struct radv_ray_tracing_group;
 struct radv_ray_tracing_pipeline;
 struct radv_graphics_pipeline;
+struct radv_graphics_pipeline_state;
 struct radv_compute_pipeline;
 struct radv_ray_tracing_stage;
 struct radv_shader_binary;
@@ -40,7 +41,9 @@ struct radv_shader *radv_shader_create(struct radv_device *device, struct vk_pip
                                        struct radv_shader_debug_info *dbg);
 
 bool radv_graphics_pipeline_cache_search(struct radv_device *device, struct vk_pipeline_cache *cache,
-                                         struct radv_graphics_pipeline *pipeline, bool *found_in_application_cache);
+                                         struct radv_graphics_pipeline *pipeline,
+                                         const struct radv_graphics_pipeline_state *gfx_state,
+                                         bool *found_in_application_cache);
 
 bool radv_compute_pipeline_cache_search(struct radv_device *device, struct vk_pipeline_cache *cache,
                                         struct radv_compute_pipeline *pipeline, bool *found_in_application_cache);

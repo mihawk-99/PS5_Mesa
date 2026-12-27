@@ -3043,8 +3043,9 @@ radv_graphics_pipeline_hash(const struct radv_device *device, const struct radv_
           gfx_state->stages[MESA_SHADER_GEOMETRY].stage != MESA_SHADER_NONE) {
          /* Distinguish GS pipelines under the GC 10.1.3 compute-GS routing
           * policy (and RADV_PS5_GS_COMPUTE override) so stale cached binaries
-          * never bypass radv_gs_compute_wanted(). */
-         const uint32_t gs_policy = debug_get_bool_option("RADV_PS5_GS_COMPUTE", false) ? 4u : 3u;
+          * never bypass radv_gs_compute_wanted(). Versions 5/6 also distinguish
+          * complete compute-GS cache entries from the old graphics-only format. */
+         const uint32_t gs_policy = debug_get_bool_option("RADV_PS5_GS_COMPUTE", false) ? 6u : 5u;
          _mesa_blake3_update(&ctx, &gs_policy, sizeof(gs_policy));
       }
    }
@@ -3105,7 +3106,7 @@ radv_graphics_pipeline_compile(struct radv_graphics_pipeline *pipeline, const Vk
 
    bool found_in_application_cache = true;
    if (!skip_shaders_cache &&
-       radv_graphics_pipeline_cache_search(device, cache, pipeline, &found_in_application_cache)) {
+       radv_graphics_pipeline_cache_search(device, cache, pipeline, gfx_state, &found_in_application_cache)) {
       if (found_in_application_cache)
          pipeline_feedback.flags |= VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT;
 
@@ -3167,16 +3168,16 @@ radv_graphics_pipeline_compile(struct radv_graphics_pipeline *pipeline, const Vk
    }
 
    if (gs_compute.used) {
-      /* Its compute shaders are not in the shaders cache: the pipeline is not
-       * either. */
-      skip_shaders_cache = true;
       pipeline->base.gs_compute = calloc(1, sizeof(*pipeline->base.gs_compute));
       if (!pipeline->base.gs_compute)
          result = VK_ERROR_OUT_OF_HOST_MEMORY;
       for (unsigned i = 0; i < RADV_GS_COMPUTE_SHADERS; i++) {
-         if (gs_compute.binaries[i] && pipeline->base.gs_compute)
+         if (gs_compute.binaries[i] && pipeline->base.gs_compute) {
             pipeline->base.gs_compute->shaders[i] =
-               radv_shader_create(device, cache, gs_compute.binaries[i], true, &gs_compute.debug[i]);
+               radv_shader_create(device, cache, gs_compute.binaries[i], skip_shaders_cache, &gs_compute.debug[i]);
+            if (!pipeline->base.gs_compute->shaders[i])
+               result = vk_error(device, VK_ERROR_OUT_OF_DEVICE_MEMORY);
+         }
          free(gs_compute.binaries[i]);
       }
       if (pipeline->base.gs_compute) {
