@@ -19,6 +19,7 @@
 #include "radv_pipeline_binary.h"
 #include "radv_pipeline_compute.h"
 #include "radv_pipeline_graphics.h"
+#include "radv_gs_compute.h"
 #include "radv_pipeline_rt.h"
 #include "radv_shader.h"
 #include "vk_alloc.h"
@@ -409,9 +410,81 @@ radv_pipeline_cache_object_search(struct radv_device *device, struct vk_pipeline
    return container_of(object, struct radv_pipeline_cache_object, base);
 }
 
+/* Compute GS has a rasterization VS and several independent CS passes.
+ * Keep all of them as normal shader cache objects. Dynamic vertex input
+ * also needs the pre-fetch NIR to compile variants for future draws.
+ * Never persist a pipeline layout, mutex or live vertex variants. */
+struct radv_gs_cache_data {
+   struct poly_gs_info info;
+   struct radv_gs_compute_tess_info tess;
+   uint64_t vs_outputs;
+   struct radv_shader_stage_key vs_key;
+   uint32_t mask;
+   uint32_t nir_size;
+};
+
+static bool
+radv_restore_gs_compute(struct radv_device *device, struct radv_graphics_pipeline *pipeline,
+                        const struct radv_graphics_pipeline_state *gfx_state,
+                        const struct radv_pipeline_cache_object *obj)
+{
+   const struct radv_gs_cache_data *data = obj->data;
+   if (obj->data_size < sizeof(*data) || obj->data_size - sizeof(*data) != data->nir_size)
+      return false;
+
+   struct radv_shader *passes[RADV_GS_COMPUTE_SHADERS] = {NULL};
+   uint32_t mask = 0;
+   for (unsigned i = 0; i < obj->num_shaders; ++i) {
+      struct radv_shader *shader = obj->shaders[i];
+      if (shader->info.stage != MESA_SHADER_COMPUTE)
+         continue;
+      const unsigned index = radv_gs_compute_index(shader->info.gs_compute);
+      if (index >= RADV_GS_COMPUTE_SHADERS || passes[index])
+         return false;
+      passes[index] = shader;
+      mask |= BITFIELD_BIT(index);
+   }
+
+   if (mask != data->mask || !passes[radv_gs_compute_index(RADV_GS_COMPUTE_MAIN)] ||
+       !!passes[radv_gs_compute_index(RADV_GS_COMPUTE_VS)] == !!data->nir_size ||
+       !!passes[radv_gs_compute_index(RADV_GS_COMPUTE_TCS)] != data->tess.used ||
+       !!passes[radv_gs_compute_index(RADV_GS_COMPUTE_TES)] != data->tess.used)
+      return false;
+
+   struct radv_gs_compute_pipeline *gs = calloc(1, sizeof(*gs));
+   if (!gs)
+      return false;
+
+   if (data->nir_size) {
+      const struct radv_gs_compute_binaries binaries = {
+         .vs_nir = (void *)(data + 1),
+         .vs_nir_size = data->nir_size,
+         .vs_key = data->vs_key,
+      };
+      gs->deferred_vs =
+         radv_gs_compute_deferred_vs_create(device, &binaries, &gfx_state->layout, &gfx_state->key.gfx_state);
+      if (!gs->deferred_vs) {
+         free(gs);
+         return false;
+      }
+   }
+
+   gs->info = data->info;
+   gs->tess = data->tess;
+   gs->vs_outputs = data->vs_outputs;
+   for (unsigned i = 0; i < RADV_GS_COMPUTE_SHADERS; ++i) {
+      if (passes[i])
+         gs->shaders[i] = radv_shader_ref(passes[i]);
+   }
+   pipeline->base.gs_compute = gs;
+   return true;
+}
+
 bool
 radv_graphics_pipeline_cache_search(struct radv_device *device, struct vk_pipeline_cache *cache,
-                                    struct radv_graphics_pipeline *pipeline, bool *found_in_application_cache)
+                                    struct radv_graphics_pipeline *pipeline,
+                                    const struct radv_graphics_pipeline_state *gfx_state,
+                                    bool *found_in_application_cache)
 {
    struct radv_pipeline_cache_object *pipeline_obj;
 
@@ -421,6 +494,8 @@ radv_graphics_pipeline_cache_search(struct radv_device *device, struct vk_pipeli
 
    for (unsigned i = 0; i < pipeline_obj->num_shaders; i++) {
       mesa_shader_stage s = pipeline_obj->shaders[i]->info.stage;
+      if (s == MESA_SHADER_COMPUTE)
+         continue;
       if (s == MESA_SHADER_VERTEX && i > 0) {
          /* The GS copy-shader is a VS placed after all other stages */
          assert(i == pipeline_obj->num_shaders - 1 && pipeline->base.shaders[MESA_SHADER_GEOMETRY]);
@@ -436,7 +511,10 @@ radv_graphics_pipeline_cache_search(struct radv_device *device, struct vk_pipeli
    const bool lost_mesh = (pipeline->active_stages & VK_SHADER_STAGE_MESH_BIT_EXT) &&
                           !pipeline->base.shaders[MESA_SHADER_MESH];
    const bool stray_copy = pipeline->base.gs_copy_shader && !pipeline->base.shaders[MESA_SHADER_GEOMETRY];
-   if (lost_mesh || stray_copy) {
+   const struct radv_shader *vs = pipeline->base.shaders[MESA_SHADER_VERTEX];
+   const bool has_gs_passes = vs && vs->info.gs_compute == RADV_GS_COMPUTE_RAST;
+   if (lost_mesh || stray_copy || has_gs_passes != (pipeline_obj->data_size != 0) ||
+       (has_gs_passes && !radv_restore_gs_compute(device, pipeline, gfx_state, pipeline_obj))) {
       for (unsigned s = 0; s < MESA_VULKAN_SHADER_STAGES; s++) {
          if (pipeline->base.shaders[s]) {
             radv_shader_unref(device, pipeline->base.shaders[s]);
@@ -499,7 +577,17 @@ radv_pipeline_cache_insert(struct radv_device *device, struct vk_pipeline_cache 
    }
 
    struct radv_pipeline_cache_object *pipeline_obj;
-   pipeline_obj = radv_pipeline_cache_object_create(&device->vk, num_shaders, pipeline->blake3, 0);
+   const struct radv_gs_compute_pipeline *gs = pipeline->gs_compute;
+   unsigned data_size = 0;
+   if (gs) {
+      const size_t nir_size = gs->deferred_vs ? gs->deferred_vs->nir_size : 0;
+      if (nir_size > UINT32_MAX - sizeof(struct radv_gs_cache_data))
+         return;
+      data_size = sizeof(struct radv_gs_cache_data) + nir_size;
+      for (unsigned i = 0; i < RADV_GS_COMPUTE_SHADERS; ++i)
+         num_shaders += gs->shaders[i] != NULL;
+   }
+   pipeline_obj = radv_pipeline_cache_object_create(&device->vk, num_shaders, pipeline->blake3, data_size);
 
    if (!pipeline_obj)
       return;
@@ -512,6 +600,24 @@ radv_pipeline_cache_insert(struct radv_device *device, struct vk_pipeline_cache 
    /* Place the GS copy-shader after all other stages */
    if (pipeline->gs_copy_shader)
       pipeline_obj->shaders[idx++] = radv_shader_ref(pipeline->gs_copy_shader);
+
+   if (gs) {
+      struct radv_gs_cache_data *data = pipeline_obj->data;
+      data->info = gs->info;
+      data->tess = gs->tess;
+      data->vs_outputs = gs->vs_outputs;
+      if (gs->deferred_vs) {
+         data->vs_key = gs->deferred_vs->key;
+         data->nir_size = gs->deferred_vs->nir_size;
+         memcpy(data + 1, gs->deferred_vs->nir, data->nir_size);
+      }
+      for (unsigned i = 0; i < RADV_GS_COMPUTE_SHADERS; ++i) {
+         if (gs->shaders[i]) {
+            data->mask |= BITFIELD_BIT(i);
+            pipeline_obj->shaders[idx++] = radv_shader_ref(gs->shaders[i]);
+         }
+      }
+   }
 
    assert(idx == num_shaders);
 
@@ -786,6 +892,13 @@ radv_pipeline_cache_get_binaries(struct radv_device *device, const VkAllocationC
          is_rt = true;
          break;
       }
+   }
+
+   /* A shader binary alone cannot represent deferred vertex input or the
+    * mapping of the compute passes. Keep these out of the binary API. */
+   if (!is_rt && pipeline_obj->data_size) {
+      vk_pipeline_cache_object_unref(&device->vk, &pipeline_obj->base);
+      return VK_SUCCESS;
    }
 
    if (is_rt) {
