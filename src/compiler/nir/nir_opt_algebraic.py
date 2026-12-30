@@ -4201,7 +4201,17 @@ late_optimizations += [
   # Without preserving inf, comparing against inf is undefined
   (('fisfinite(ninf)', a), ('feq', a, a)),
   (('fisfinite', a), ('flt', ('fabs', a), float("inf"))),
+]
 
+# Clean up any same-bit-size no-op conversions left by earlier bounded sweeps
+# before late conversion lowerings and backend instruction selection.
+for t in ['int', 'uint', 'float', 'bool']:
+   for N in type_sizes(t):
+      x2xN = '{0}2{0}{1}'.format(t[0], N)
+      aN = 'a@{0}'.format(N)
+      late_optimizations.append(((x2xN, aN), a))
+
+late_optimizations += [
   (('f2f16', a), ('f2f16_rtz', a), "options->force_f2f16_rtz && !nir_is_rounding_mode_rtne(info->float_controls_execution_mode, 16)"),
 
   (('fcsel', ('slt', 0, a), b, c), ('fcsel_gt', a, b, c), "options->has_fused_comp_and_csel"),

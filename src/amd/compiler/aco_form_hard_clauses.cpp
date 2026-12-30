@@ -85,7 +85,11 @@ get_type(Program* program, aco_ptr<Instruction>& instr)
          return clause_other;
 
       if (instr->isVMEM() && !instr->operands.empty()) {
-         if (program->gfx_level == GFX10 && instr->isMIMG() && get_mimg_nsa_dwords(instr.get()) > 0)
+         if ((program->gfx_level == GFX10
+#ifdef RADV_PS5
+              || program->gfx_level == GFX10_3
+#endif
+              ) && instr->isMIMG() && get_mimg_nsa_dwords(instr.get()) > 0)
             return clause_other;
          else
             return clause_vmem;

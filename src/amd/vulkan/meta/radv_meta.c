@@ -105,6 +105,9 @@ radv_meta_begin(struct radv_cmd_buffer *cmd_buffer)
 {
    struct radv_meta_saved_state *state = &cmd_buffer->state.meta;
 
+   if (!state->inside_meta_op && !cmd_buffer->state.render.active)
+      radv_split_cmd_stream_if_due(cmd_buffer);
+
    state->flags = 0;
 
    for (unsigned i = 0; i <= MESA_SHADER_MESH; i++)

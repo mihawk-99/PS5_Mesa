@@ -1501,9 +1501,13 @@ select_shader(isel_context& ctx, nir_shader* nir, const bool need_startpgm, cons
       split_arguments(&ctx, startpgm);
    }
 
-   if (program->gfx_level == GFX10 && program->stage.hw == AC_HW_NEXT_GEN_GEOMETRY_SHADER &&
+   if ((program->gfx_level == GFX10
+#ifdef RADV_PS5
+        || program->gfx_level == GFX10_3
+#endif
+        ) && program->stage.hw == AC_HW_NEXT_GEN_GEOMETRY_SHADER &&
        !program->stage.has(SWStage::GS)) {
-      /* Workaround for Navi1x HW bug to ensure that all NGG waves launch before
+      /* Workaround for Navi1x / GC 10.1.3 HW bug to ensure that all NGG waves launch before
        * s_sendmsg(GS_ALLOC_REQ).
        */
       Builder(ctx.program, ctx.block).sopp(aco_opcode::s_barrier, 0u);

@@ -391,13 +391,27 @@ radv_UnmapMemory2(VkDevice _device, const VkMemoryUnmapInfo *pMemoryUnmapInfo)
 VKAPI_ATTR VkResult VKAPI_CALL
 radv_FlushMappedMemoryRanges(VkDevice _device, uint32_t memoryRangeCount, const VkMappedMemoryRange *pMemoryRanges)
 {
+   VK_FROM_HANDLE(radv_device, device, _device);
+   if (!device->ws->buffer_flush_cpu)
+      return VK_SUCCESS;
+
+   for (uint32_t i = 0; i < memoryRangeCount; i++) {
+      VK_FROM_HANDLE(radv_device_memory, mem, pMemoryRanges[i].memory);
+      if (!mem || !mem->bo)
+         continue;
+      const uint64_t off = pMemoryRanges[i].offset;
+      const uint64_t sz = (pMemoryRanges[i].size == VK_WHOLE_SIZE)
+                             ? (mem->alloc_size > off ? mem->alloc_size - off : 0)
+                             : pMemoryRanges[i].size;
+      radv_buffer_flush_cpu(device->ws, mem->bo, off, sz);
+   }
    return VK_SUCCESS;
 }
 
 VKAPI_ATTR VkResult VKAPI_CALL
 radv_InvalidateMappedMemoryRanges(VkDevice _device, uint32_t memoryRangeCount, const VkMappedMemoryRange *pMemoryRanges)
 {
-   return VK_SUCCESS;
+   return radv_FlushMappedMemoryRanges(_device, memoryRangeCount, pMemoryRanges);
 }
 
 VKAPI_ATTR uint64_t VKAPI_CALL

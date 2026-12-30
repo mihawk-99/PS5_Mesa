@@ -1180,6 +1180,11 @@ radv_image_init_first_mip_pipe_misaligned(struct radv_device *device, struct rad
           image->planes[i].first_mip_pipe_misaligned != UINT32_MAX) {
          p_atomic_set(&device->has_noncoherent_storage_image, true);
       }
+      if ((image->vk.usage & (VK_IMAGE_USAGE_2_COLOR_ATTACHMENT_BIT_KHR |
+                              VK_IMAGE_USAGE_2_DEPTH_STENCIL_ATTACHMENT_BIT_KHR)) &&
+          image->planes[i].first_mip_pipe_misaligned != UINT32_MAX) {
+         p_atomic_set(&device->has_noncoherent_attachment, true);
+      }
    }
 }
 

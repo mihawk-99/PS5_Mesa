@@ -2650,6 +2650,16 @@ visit_alu_instr(isel_context* ctx, nir_alu_instr* instr)
    }
    case nir_op_f2f16:
    case nir_op_f2f16_rtne: {
+      if (instr->src[0].src.ssa->bit_size == 16) {
+         Temp src = get_alu_src(ctx, instr->src[0], instr->def.num_components);
+         if (src.type() == RegType::vgpr && dst.type() == RegType::sgpr)
+            bld.pseudo(aco_opcode::p_as_uniform, Definition(dst), src);
+         else if (src.bytes() != dst.bytes())
+            bld.pseudo(aco_opcode::p_extract_vector, Definition(dst), src, Operand::zero());
+         else
+            bld.copy(Definition(dst), src);
+         break;
+      }
       assert(instr->src[0].src.ssa->bit_size == 32);
       if (instr->def.num_components == 2) {
          /* Vectorizing f2f16 is only possible with rtz. */
@@ -2678,6 +2688,16 @@ visit_alu_instr(isel_context* ctx, nir_alu_instr* instr)
       break;
    }
    case nir_op_f2f16_rtz: {
+      if (instr->src[0].src.ssa->bit_size == 16) {
+         Temp src = get_alu_src(ctx, instr->src[0], instr->def.num_components);
+         if (src.type() == RegType::vgpr && dst.type() == RegType::sgpr)
+            bld.pseudo(aco_opcode::p_as_uniform, Definition(dst), src);
+         else if (src.bytes() != dst.bytes())
+            bld.pseudo(aco_opcode::p_extract_vector, Definition(dst), src, Operand::zero());
+         else
+            bld.copy(Definition(dst), src);
+         break;
+      }
       assert(instr->src[0].src.ssa->bit_size == 32);
       if (instr->def.num_components == 2) {
          emit_vec2_f2f16(ctx, instr, dst);
@@ -2700,13 +2720,29 @@ visit_alu_instr(isel_context* ctx, nir_alu_instr* instr)
    }
    case nir_op_f2f16_ru:
    case nir_op_f2f16_rd:
+      if (instr->src[0].src.ssa->bit_size == 16) {
+         Temp src = get_alu_src(ctx, instr->src[0], instr->def.num_components);
+         if (src.type() == RegType::vgpr && dst.type() == RegType::sgpr)
+            bld.pseudo(aco_opcode::p_as_uniform, Definition(dst), src);
+         else if (src.bytes() != dst.bytes())
+            bld.pseudo(aco_opcode::p_extract_vector, Definition(dst), src, Operand::zero());
+         else
+            bld.copy(Definition(dst), src);
+         break;
+      }
       ctx->program->needs_fp_mode_insertion = true;
       bld.vop1(instr->op == nir_op_f2f16_ru ? aco_opcode::p_v_cvt_f16_f32_rtpi
                                             : aco_opcode::p_v_cvt_f16_f32_rtni,
                Definition(dst), Operand(get_alu_src(ctx, instr->src[0])));
       break;
    case nir_op_f2f32: {
-      if (dst.regClass() == s1) {
+      if (instr->src[0].src.ssa->bit_size == 32) {
+         Temp src = get_alu_src(ctx, instr->src[0]);
+         if (src.type() == RegType::vgpr && dst.type() == RegType::sgpr)
+            bld.pseudo(aco_opcode::p_as_uniform, Definition(dst), src);
+         else
+            bld.copy(Definition(dst), src);
+      } else if (dst.regClass() == s1) {
          assert(instr->src[0].src.ssa->bit_size == 16);
          Temp src = get_alu_src(ctx, instr->src[0]);
          bld.sop1(aco_opcode::s_cvt_f32_f16, Definition(dst), src);
@@ -2720,6 +2756,14 @@ visit_alu_instr(isel_context* ctx, nir_alu_instr* instr)
       break;
    }
    case nir_op_f2f64: {
+      if (instr->src[0].src.ssa->bit_size == 64) {
+         Temp src = get_alu_src(ctx, instr->src[0]);
+         if (src.type() == RegType::vgpr && dst.type() == RegType::sgpr)
+            bld.pseudo(aco_opcode::p_as_uniform, Definition(dst), src);
+         else
+            bld.copy(Definition(dst), src);
+         break;
+      }
       assert(instr->src[0].src.ssa->bit_size == 32);
       Temp src = get_alu_src(ctx, instr->src[0]);
       bld.vop1(aco_opcode::v_cvt_f64_f32, Definition(dst), src);

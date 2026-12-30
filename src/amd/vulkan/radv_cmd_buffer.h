@@ -913,6 +913,9 @@ radv_resume_conditional_rendering(struct radv_cmd_buffer *cmd_buffer)
    cond_render->suspended = false;
 }
 
+/* Split a long PS5 command stream between operations when outside an inherited render pass. */
+void radv_split_cmd_stream_if_due(struct radv_cmd_buffer *cmd_buffer);
+
 /* The command buffer's memory counters (RADV_SHADER_QUERY_*) of what
  * geometry shaders run as compute generate and write, which queries sample. */
 uint64_t radv_gs_compute_query_counters(struct radv_cmd_buffer *cmd_buffer);

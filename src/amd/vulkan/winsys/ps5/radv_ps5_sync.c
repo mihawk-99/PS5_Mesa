@@ -149,7 +149,7 @@ radv_ps5_sync_wait_many(struct vk_device *device, uint32_t wait_count, const str
          /* Everything waited for is submitted: the rest is the GPU's. */
          mtx_unlock(&queue->sync_lock);
          if (any) {
-            radv_ps5_sleep_us(100);
+            radv_ps5_sleep_us(50);
          } else if (!radv_ps5_queue_wait_seq(queue, need, abs_timeout_ns)) {
             return os_time_get_nano() >= abs_timeout_ns ? VK_TIMEOUT : VK_ERROR_DEVICE_LOST;
          }

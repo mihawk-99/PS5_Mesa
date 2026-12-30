@@ -62,6 +62,7 @@ radv_create_shadow_regs_preamble(struct radv_device *device, struct radv_queue_s
    memcpy(map, cs->b->buf, cs->b->cdw * 4);
    queue_state->shadow_regs_ib_size_dw = cs->b->cdw;
 
+   radv_buffer_flush_cpu(ws, queue_state->shadow_regs_ib, 0, (uint64_t)cs->b->cdw * 4);
    ws->buffer_unmap(ws, queue_state->shadow_regs_ib, false);
 
    ac_pm4_free_state(pm4);

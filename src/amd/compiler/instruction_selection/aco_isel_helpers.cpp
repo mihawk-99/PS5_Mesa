@@ -30,7 +30,7 @@ _isel_err(isel_context* ctx, const char* file, unsigned line, const nir_instr* i
    nir_print_instr(instr, memf);
    u_memstream_close(&mem);
 
-   _aco_err(ctx->program, file, line, out);
+   _aco_err(ctx->program, file, line, "%s", out);
    free(out);
 }
 

@@ -30,10 +30,17 @@ aco_log(Program* program, enum aco_compiler_debug_level level, const char* prefi
       ralloc_vasprintf_append(&msg, fmt, args);
    }
 
+#ifdef RADV_PS5
+   /* Guard against corrupted/unregistered debug callbacks on PS5 RADV. */
+   if (!program->debug.output)
+      fprintf(stderr, "%s\n", msg);
+#else
    if (program->debug.func)
       program->debug.func(program->debug.private_data, level, msg);
+#endif
 
-   fprintf(program->debug.output, "%s\n", msg);
+   if (program->debug.output)
+      fprintf(program->debug.output, "%s\n", msg);
 
    ralloc_free(msg);
 }

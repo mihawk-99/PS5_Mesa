@@ -486,6 +486,10 @@ radv_shader_object_init_compute(struct radv_shader_object *shader_obj, struct ra
 
    struct radv_shader_debug_info cs_dbg = {0};
    struct radv_shader_binary *cs_binary = radv_compile_cs(&device->compiler_info, &stage, false, &cs_dbg);
+   if (!cs_binary) {
+      ralloc_free(stage.nir);
+      return VK_ERROR_OUT_OF_HOST_MEMORY;
+   }
    struct radv_shader *cs_shader = radv_shader_create(device, NULL, cs_binary, true, &cs_dbg);
 
    ralloc_free(stage.nir);

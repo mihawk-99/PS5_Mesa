@@ -181,6 +181,8 @@ radv_register_border_color(struct radv_device *device, VkClearColorValue value, 
 
    /* Copy to the GPU wrt endian-ness. */
    util_memcpy_cpu_to_le32(&device->border_color_data.colors_gpu_ptr[*index], &value, sizeof(VkClearColorValue));
+   radv_buffer_flush_cpu(device->ws, device->border_color_data.bo,
+                         (uint64_t)(*index) * sizeof(VkClearColorValue), sizeof(VkClearColorValue));
    device->border_color_data.used[*index] = true;
 
 exit:

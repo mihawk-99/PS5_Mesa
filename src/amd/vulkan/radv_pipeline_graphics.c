@@ -2496,6 +2496,8 @@ radv_graphics_shaders_compile(const struct radv_compiler_info *compiler_info, st
          }
          if (!stages[s].nir) {
             stages[s].nir = radv_shader_spirv_to_nir(compiler_info, &stages[s], &options, is_internal);
+            if (!stages[s].nir)
+               return;
             if (nir_cache)
                radv_pipeline_cache_insert_nir(compiler_info, cache, key, stages[s].nir);
          }
@@ -3054,7 +3056,7 @@ radv_graphics_pipeline_hash(const struct radv_device *device, const struct radv_
    }
 
 #ifdef RADV_PS5
-   const uint32_t m2_codegen_version = 5;
+   const uint32_t m2_codegen_version = 7;
    _mesa_blake3_update(&ctx, &m2_codegen_version, sizeof(m2_codegen_version));
 #endif
 
@@ -3162,6 +3164,12 @@ radv_graphics_pipeline_compile(struct radv_graphics_pipeline *pipeline, const Vk
                                 &pipeline->base.gs_copy_shader, gs_copy_binary, &gs_copy_debug);
 
    for (int i = 0; i < MESA_VULKAN_SHADER_STAGES; ++i) {
+      if (stages[i].stage != MESA_SHADER_NONE && !stages[i].nir && !pipeline->base.shaders[i]) {
+         fprintf(stderr, "radv/ps5: graphics pipeline %016llx stage %d SPIR-V->NIR failed; refused, not cached\n",
+                 (unsigned long long)pipeline->base.pipeline_hash, i);
+         result = vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
+         break;
+      }
       if (binaries[i] && !pipeline->base.shaders[i]) {
          fprintf(stderr, "radv/ps5: graphics pipeline %016llx stage %d upload failed; refused, not cached\n",
                  (unsigned long long)pipeline->base.pipeline_hash, i);

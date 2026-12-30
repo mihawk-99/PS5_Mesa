@@ -2008,7 +2008,11 @@ radv_reset_query_pool(struct radv_device *device, struct radv_query_pool *pool, 
    if (pool->vk.query_type == VK_QUERY_TYPE_PIPELINE_STATISTICS ||
        (pool->vk.query_type == VK_QUERY_TYPE_MESH_PRIMITIVES_GENERATED_EXT && pdev->info.gfx_level >= GFX11)) {
       memset(pool->ptr + pool->availability_offset + first_query * 4, 0, query_count * 4);
+      radv_buffer_flush_cpu(device->ws, pool->bo, pool->availability_offset + (uint64_t)first_query * 4,
+                            (uint64_t)query_count * 4);
    }
+   radv_buffer_flush_cpu(device->ws, pool->bo, (uint64_t)first_query * pool->stride,
+                         (uint64_t)query_count * pool->stride);
 }
 
 static void
@@ -2207,6 +2211,14 @@ radv_GetQueryPoolResults(VkDevice _device, VkQueryPool queryPool, uint32_t first
    if (vk_device_is_lost(&device->vk))
       return VK_ERROR_DEVICE_LOST;
 
+   radv_buffer_flush_cpu(device->ws, pool->bo, (uint64_t)firstQuery * pool->stride,
+                         (uint64_t)queryCount * pool->stride);
+   if (pool->vk.query_type == VK_QUERY_TYPE_PIPELINE_STATISTICS ||
+       (pool->vk.query_type == VK_QUERY_TYPE_MESH_PRIMITIVES_GENERATED_EXT && pdev->info.gfx_level >= GFX11)) {
+      radv_buffer_flush_cpu(device->ws, pool->bo, pool->availability_offset + (uint64_t)firstQuery * 4,
+                            (uint64_t)queryCount * 4);
+   }
+
    for (unsigned query_idx = 0; query_idx < queryCount; ++query_idx, data += stride) {
       char *dest = data;
       unsigned query = firstQuery + query_idx;
@@ -2226,6 +2238,8 @@ radv_GetQueryPoolResults(VkDevice _device, VkQueryPool queryPool, uint32_t first
 
          do {
             value = p_atomic_read(&src64->value);
+            if (value == TIMESTAMP_NOT_READY && (flags & VK_QUERY_RESULT_WAIT_BIT))
+               radv_buffer_flush_cpu(device->ws, pool->bo, (uint64_t)query * pool->stride, pool->stride);
          } while (value == TIMESTAMP_NOT_READY && (flags & VK_QUERY_RESULT_WAIT_BIT) &&
                   !(timed_out = (atimeout < os_time_get_nano())));
 
@@ -2263,6 +2277,8 @@ radv_GetQueryPoolResults(VkDevice _device, VkQueryPool queryPool, uint32_t first
             do {
                start = p_atomic_read(&src64[2 * i].value);
                end = p_atomic_read(&src64[2 * i + 1].value);
+               if ((!(start & (1ull << 63)) || !(end & (1ull << 63))) && (flags & VK_QUERY_RESULT_WAIT_BIT))
+                  radv_buffer_flush_cpu(device->ws, pool->bo, (uint64_t)query * pool->stride, pool->stride);
             } while ((!(start & (1ull << 63)) || !(end & (1ull << 63))) && (flags & VK_QUERY_RESULT_WAIT_BIT) &&
                      !(timed_out = (atimeout < os_time_get_nano())));
 

@@ -945,6 +945,7 @@ radv_create_gfx_preamble(struct radv_device *device)
    }
    memcpy(map, cs->b->buf, cs->b->cdw * 4);
 
+   radv_buffer_flush_cpu(device->ws, device->gfx_init, 0, (uint64_t)cs->b->cdw * 4);
    device->ws->buffer_unmap(device->ws, device->gfx_init, false);
    device->gfx_init_size_dw = cs->b->cdw;
 fail:

@@ -291,6 +291,7 @@ radv_ps5_buffer_create(struct radeon_winsys *rws, uint64_t size, unsigned alignm
       bo->ws = ws;
       bo->flags = flags;
       bo->sparse = true;
+      bo->base.is_virtual = true;
       bo->base.va = (uint64_t)(uintptr_t)bo->memory.cpu;
       bo->base.size = size;
       bo->base.is_local = true;
@@ -420,6 +421,20 @@ radv_ps5_buffer_unmap(struct radeon_winsys *rws, struct radeon_winsys_bo *base, 
       return;
    radv_ps5_memory_unmap_at(bo->placed, bo->memory.bytes, replace);
    bo->placed = NULL;
+}
+
+static void
+radv_ps5_buffer_flush_cpu(struct radeon_winsys *rws, struct radeon_winsys_bo *base, uint64_t offset, uint64_t size)
+{
+   (void)rws;
+   if (!base)
+      return;
+   struct radv_ps5_bo *const bo = radv_ps5_bo(base);
+   if (bo->sparse || !bo->memory.cpu || offset >= bo->memory.bytes)
+      return;
+   const uint64_t clamped = MIN2(size, bo->memory.bytes - offset);
+   if (clamped)
+      radv_ps5_cpu_flush((const uint8_t *)bo->memory.cpu + offset, clamped);
 }
 
 static VkResult
@@ -554,6 +569,7 @@ radv_ps5_bo_init_functions(struct radv_ps5_winsys *ws)
    ws->base.buffer_destroy = radv_ps5_buffer_destroy;
    ws->base.buffer_map = radv_ps5_buffer_map;
    ws->base.buffer_unmap = radv_ps5_buffer_unmap;
+   ws->base.buffer_flush_cpu = radv_ps5_buffer_flush_cpu;
    ws->base.buffer_from_ptr = radv_ps5_buffer_from_ptr;
    ws->base.buffer_from_fd = radv_ps5_buffer_from_fd;
    ws->base.buffer_get_fd = radv_ps5_buffer_get_fd;

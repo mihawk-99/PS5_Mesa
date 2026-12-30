@@ -105,6 +105,7 @@ radv_GetEventStatus(VkDevice _device, VkEvent _event)
    if (vk_device_is_lost(&device->vk))
       return VK_ERROR_DEVICE_LOST;
 
+   radv_buffer_flush_cpu(device->ws, event->bo, 0, sizeof(uint64_t));
    if (*event->map == 1)
       return VK_EVENT_SET;
    return VK_EVENT_RESET;
@@ -113,8 +114,10 @@ radv_GetEventStatus(VkDevice _device, VkEvent _event)
 VKAPI_ATTR VkResult VKAPI_CALL
 radv_SetEvent(VkDevice _device, VkEvent _event)
 {
+   VK_FROM_HANDLE(radv_device, device, _device);
    VK_FROM_HANDLE(radv_event, event, _event);
    *event->map = 1;
+   radv_buffer_flush_cpu(device->ws, event->bo, 0, sizeof(uint64_t));
 
    return VK_SUCCESS;
 }
@@ -122,8 +125,10 @@ radv_SetEvent(VkDevice _device, VkEvent _event)
 VKAPI_ATTR VkResult VKAPI_CALL
 radv_ResetEvent(VkDevice _device, VkEvent _event)
 {
+   VK_FROM_HANDLE(radv_device, device, _device);
    VK_FROM_HANDLE(radv_event, event, _event);
    *event->map = 0;
+   radv_buffer_flush_cpu(device->ws, event->bo, 0, sizeof(uint64_t));
 
    return VK_SUCCESS;
 }

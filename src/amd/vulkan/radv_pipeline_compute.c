@@ -92,6 +92,8 @@ radv_compile_cs(const struct radv_compiler_info *compiler_info, struct radv_shad
 
    /* Compile SPIR-V shader to NIR. */
    cs_stage->nir = radv_shader_spirv_to_nir(compiler_info, cs_stage, NULL, is_internal);
+   if (!cs_stage->nir)
+      return NULL;
 
    bool indirect_derefs_lowered = false;
    NIR_PASS(indirect_derefs_lowered, cs_stage->nir, ac_nir_lower_indirect_derefs);
@@ -175,7 +177,7 @@ radv_compute_pipeline_hash(const struct radv_device *device, const VkComputePipe
       const uint32_t wave32_codegen_version = 1;
       _mesa_blake3_update(&ctx, &wave32_codegen_version, sizeof(wave32_codegen_version));
    }
-   const uint32_t m2_codegen_version = 5;
+   const uint32_t m2_codegen_version = 8;
    _mesa_blake3_update(&ctx, &m2_codegen_version, sizeof(m2_codegen_version));
 #endif
    _mesa_blake3_final(&ctx, hash);
@@ -224,7 +226,7 @@ radv_compute_pipeline_compile(const VkComputePipelineCreateInfo *pCreateInfo, st
    struct radv_shader_binary *cs_binary =
       radv_compile_cs(compiler_info, &cs_stage, pipeline->base.is_internal, &cs_dbg);
    pipeline->base.shaders[MESA_SHADER_COMPUTE] =
-      radv_shader_create(device, cache, cs_binary, skip_shaders_cache, &cs_dbg);
+      cs_binary ? radv_shader_create(device, cache, cs_binary, skip_shaders_cache, &cs_dbg) : NULL;
 
    cs_stage.feedback.duration += os_time_get_nano() - stage_start;
 

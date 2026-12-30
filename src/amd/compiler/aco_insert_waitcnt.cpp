@@ -860,6 +860,60 @@ gen(Instruction* instr, wait_ctx& ctx)
 #ifdef RADV_PS5
       if (!ds.gds) {
          switch (instr->opcode) {
+         case aco_opcode::ds_add_u32:
+         case aco_opcode::ds_add_rtn_u32:
+         case aco_opcode::ds_add_src2_u32:
+         case aco_opcode::ds_sub_u32:
+         case aco_opcode::ds_sub_rtn_u32:
+         case aco_opcode::ds_sub_src2_u32:
+         case aco_opcode::ds_rsub_u32:
+         case aco_opcode::ds_rsub_rtn_u32:
+         case aco_opcode::ds_rsub_src2_u32:
+         case aco_opcode::ds_inc_u32:
+         case aco_opcode::ds_inc_rtn_u32:
+         case aco_opcode::ds_inc_src2_u32:
+         case aco_opcode::ds_dec_u32:
+         case aco_opcode::ds_dec_rtn_u32:
+         case aco_opcode::ds_dec_src2_u32:
+         case aco_opcode::ds_min_i32:
+         case aco_opcode::ds_min_rtn_i32:
+         case aco_opcode::ds_min_src2_i32:
+         case aco_opcode::ds_max_i32:
+         case aco_opcode::ds_max_rtn_i32:
+         case aco_opcode::ds_max_src2_i32:
+         case aco_opcode::ds_min_u32:
+         case aco_opcode::ds_min_rtn_u32:
+         case aco_opcode::ds_min_src2_u32:
+         case aco_opcode::ds_max_u32:
+         case aco_opcode::ds_max_rtn_u32:
+         case aco_opcode::ds_max_src2_u32:
+         case aco_opcode::ds_min_f32:
+         case aco_opcode::ds_min_rtn_f32:
+         case aco_opcode::ds_min_src2_f32:
+         case aco_opcode::ds_max_f32:
+         case aco_opcode::ds_max_rtn_f32:
+         case aco_opcode::ds_max_src2_f32:
+         case aco_opcode::ds_add_f32:
+         case aco_opcode::ds_add_rtn_f32:
+         case aco_opcode::ds_add_src2_f32:
+         case aco_opcode::ds_and_b32:
+         case aco_opcode::ds_and_rtn_b32:
+         case aco_opcode::ds_and_src2_b32:
+         case aco_opcode::ds_or_b32:
+         case aco_opcode::ds_or_rtn_b32:
+         case aco_opcode::ds_or_src2_b32:
+         case aco_opcode::ds_xor_b32:
+         case aco_opcode::ds_xor_rtn_b32:
+         case aco_opcode::ds_xor_src2_b32:
+         case aco_opcode::ds_mskor_b32:
+         case aco_opcode::ds_mskor_rtn_b32:
+         case aco_opcode::ds_cmpst_b32:
+         case aco_opcode::ds_cmpst_rtn_b32:
+         case aco_opcode::ds_cmpst_f32:
+         case aco_opcode::ds_cmpst_rtn_f32:
+         case aco_opcode::ds_wrxchg_rtn_b32:
+         case aco_opcode::ds_wrxchg2_rtn_b32:
+         case aco_opcode::ds_wrxchg2st64_rtn_b32:
          case aco_opcode::ds_add_u64:
          case aco_opcode::ds_add_rtn_u64:
          case aco_opcode::ds_add_src2_u64:
@@ -912,6 +966,7 @@ gen(Instruction* instr, wait_ctx& ctx)
          case aco_opcode::ds_wrxchg2_rtn_b64:
          case aco_opcode::ds_wrxchg2st64_rtn_b64:
          case aco_opcode::ds_condxchg32_rtn_b64:
+         case aco_opcode::ds_condxchg32_rtn_b128:
             ctx.pending_lds_atomic64 = true;
             break;
          default:

@@ -62,15 +62,24 @@ radv_ps5_queue_get(void)
 uint64_t
 radv_ps5_queue_poll(struct radv_ps5_queue *queue)
 {
-   const uint64_t submitted = p_atomic_read(&queue->submitted_seq);
    /* The marker holds the low 32 bits of the newest sequence the GPU has run.
     * Its CPU cache line may hold an older value, so it is evicted before the
-    * read, as ps5vk's marker poll does. */
+    * read, as ps5vk's marker poll does. Read the marker BEFORE submitted_seq:
+    * if read in reverse, a preemption between the two reads lets submitted_seq
+    * lag behind the GPU marker, wrapping the 32-bit delta toward 2^64 and
+    * permanently poisoning completed_seq. (Reference: Oberon progress-counter
+    * pattern, Apache-2.0, arm64_drake-to-x86_oberon-framework.) */
    radv_ps5_cpu_flush((const void *)queue->marker, sizeof(*queue->marker));
    const uint32_t marker = *queue->marker;
-   /* The GPU never lags the CPU by 2^32 submissions, so the newest sequence
+   __atomic_thread_fence(__ATOMIC_ACQUIRE);
+   const uint64_t submitted = p_atomic_read(&queue->submitted_seq);
+   const uint32_t delta = (uint32_t)((uint32_t)submitted - marker);
+   /* Guard against any unexpected skew wrapping completed_seq toward 2^64. */
+   if (delta > 0x80000000u || (uint64_t)delta > submitted)
+      return p_atomic_read(&queue->completed_seq);
+   /* The GPU never lags the CPU by 2^31 submissions, so the newest sequence
     * with these low bits that is not past the submitted one is the one. */
-   const uint64_t completed = submitted - (uint32_t)((uint32_t)submitted - marker);
+   const uint64_t completed = submitted - (uint64_t)delta;
    uint64_t known = p_atomic_read(&queue->completed_seq);
    while (completed > known) {
       const uint64_t seen = p_atomic_cmpxchg(&queue->completed_seq, known, completed);
@@ -119,7 +128,7 @@ radv_ps5_queue_wait_seq(struct radv_ps5_queue *queue, uint64_t seq, uint64_t abs
       if (now < spin_until)
          __builtin_ia32_pause();
       else
-         radv_ps5_sleep_us(100);
+         radv_ps5_sleep_us(50);
    }
 }
 

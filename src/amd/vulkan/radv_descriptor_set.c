@@ -469,6 +469,9 @@ radv_descriptor_set_create(struct radv_device *device, struct radv_descriptor_po
       }
    }
 
+   if (set->header.bo && set->header.size)
+      radv_buffer_flush_cpu(device->ws, set->header.bo, set->header.offset, set->header.size);
+
    vk_descriptor_set_layout_ref(&layout->vk);
    *out_set = set;
    return VK_SUCCESS;
@@ -705,6 +708,18 @@ radv_UpdateDescriptorSets(VkDevice _device, uint32_t descriptorWriteCount,
 
    radv_update_descriptor_sets_impl(device, NULL, VK_NULL_HANDLE, descriptorWriteCount, pDescriptorWrites,
                                     descriptorCopyCount, pDescriptorCopies);
+   if (device->ws->buffer_flush_cpu) {
+      for (uint32_t i = 0; i < descriptorWriteCount; i++) {
+         VK_FROM_HANDLE(radv_descriptor_set, set, pDescriptorWrites[i].dstSet);
+         if (set && set->header.bo && set->header.size)
+            radv_buffer_flush_cpu(device->ws, set->header.bo, set->header.offset, set->header.size);
+      }
+      for (uint32_t i = 0; i < descriptorCopyCount; i++) {
+         VK_FROM_HANDLE(radv_descriptor_set, dst_set, pDescriptorCopies[i].dstSet);
+         if (dst_set && dst_set->header.bo && dst_set->header.size)
+            radv_buffer_flush_cpu(device->ws, dst_set->header.bo, dst_set->header.offset, dst_set->header.size);
+      }
+   }
 }
 
 void

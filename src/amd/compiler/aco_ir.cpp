@@ -162,12 +162,18 @@ init_program(Program* program, Stage stage, const struct aco_shader_info* info,
        * rest of the address.
        */
       program->dev.max_nsa_vgprs = 4;
+#ifdef RADV_PS5
+   } else if (program->gfx_level >= GFX10) {
+      /* Limit NSA instructions to 1 NSA dword on GFX10 / GC 10.1.3 to avoid stability issues. */
+      program->dev.max_nsa_vgprs = 5;
+#else
    } else if (program->gfx_level >= GFX10_3) {
       /* GFX10.3 can have up to 3 NSA dwords. */
       program->dev.max_nsa_vgprs = 13;
    } else if (program->gfx_level >= GFX10) {
       /* Limit NSA instructions to 1 NSA dword on GFX10 to avoid stability issues. */
       program->dev.max_nsa_vgprs = 5;
+#endif
    } else {
       program->dev.max_nsa_vgprs = 0;
    }
@@ -185,6 +191,8 @@ init_program(Program* program, Stage stage, const struct aco_shader_info* info,
    program->next_fp_mode.round16_64 = fp_round_ne;
    program->next_fp_mode.round32 = fp_round_ne;
    program->needs_fp_mode_insertion = false;
+   program->debug.func = nullptr;
+   program->debug.private_data = nullptr;
 }
 
 bool

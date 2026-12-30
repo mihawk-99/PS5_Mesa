@@ -1369,9 +1369,15 @@ ac_ngg_compute_subgroup_info(enum amd_gfx_level gfx_level, mesa_shader_stage es_
    unsigned gsprim_lds_size = 0;
 
    /* All these are per subgroup: */
+#ifdef RADV_PS5
+   /* GC 10.1.3 uses the Navi1x NGG frontend (min_esverts = 24 - 1 + max_verts_per_prim). */
+   const unsigned min_esverts =
+      gfx_level >= GFX11 ? max_verts_per_prim : (24 - 1 + max_verts_per_prim);
+#else
    const unsigned min_esverts =
       gfx_level >= GFX11 ? max_verts_per_prim : /* gfx11 requires at least 1 primitive per TG */
       gfx_level >= GFX10_3 ? 29 : (24 - 1 + max_verts_per_prim);
+#endif
    bool max_vert_out_per_gs_instance = false;
    unsigned max_gsprims_base, max_esverts_base;
 

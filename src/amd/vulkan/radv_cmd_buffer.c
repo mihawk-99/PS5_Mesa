@@ -7657,17 +7657,34 @@ can_skip_buffer_l2_flushes(struct radv_device *device)
  * use our knowledge of past usage to optimize flushes away.
  */
 
+/* Runtime toggle for Oberon (GC 10.1.3) global GPU-to-GPU barrier INV_L2 elision.
+ * Kept in radv_cmd_buffer.c so both PS5 archives and host builds link cleanly. */
+static bool radv_ps5_global_l2_elision = true;
+
+void radv_ps5_set_global_l2_elision(bool enable);
+
+void
+radv_ps5_set_global_l2_elision(bool enable)
+{
+   p_atomic_set(&radv_ps5_global_l2_elision, enable);
+}
+
 static enum radv_cmd_flush_bits
 radv_src_access_flush_internal(struct radv_cmd_buffer *cmd_buffer, VkPipelineStageFlags2 src_stages,
                                VkAccessFlags2 src_flags, VkAccessFlags3KHR src3_flags, const struct radv_image *image,
                                const VkImageSubresourceRange *range, bool is_buffer_barrier, bool allow_l2_elision)
 {
    const struct radv_device *device = radv_cmd_buffer_device(cmd_buffer);
+   const struct radv_physical_device *pdev = radv_device_physical(device);
 
    src_flags = vk_expand_src_access_flags2(src_stages, src_flags);
 
    bool has_CB_meta = !is_buffer_barrier, has_DB_meta = !is_buffer_barrier;
-   bool image_is_coherent = image ? radv_image_is_l2_coherent(device, image, range) : false;
+   const bool oberon_global_l2_coherent =
+      allow_l2_elision && !image && !pdev->info.is_amdgpu &&
+      p_atomic_read(&radv_ps5_global_l2_elision) &&
+      !p_atomic_read(&device->has_noncoherent_attachment);
+   bool image_is_coherent = image ? radv_image_is_l2_coherent(device, image, range) : oberon_global_l2_coherent;
    bool storage_is_coherent =
       image_is_coherent ||
       (allow_l2_elision && !image && (is_buffer_barrier || !p_atomic_read(&device->has_noncoherent_storage_image)));
@@ -8659,6 +8676,16 @@ radv_EndCommandBuffer(VkCommandBuffer commandBuffer)
    }
 
    radv_describe_end_cmd_buffer(cmd_buffer);
+
+   if (device->ws->buffer_flush_cpu) {
+      if (cmd_buffer->upload.upload_bo && cmd_buffer->upload.offset) {
+         radv_buffer_flush_cpu(device->ws, cmd_buffer->upload.upload_bo, 0, cmd_buffer->upload.offset);
+      }
+      list_for_each_entry (struct radv_cmd_buffer_upload, up, &cmd_buffer->upload.list, list) {
+         if (up->upload_bo && up->offset)
+            radv_buffer_flush_cpu(device->ws, up->upload_bo, 0, up->offset);
+      }
+   }
 
    VkResult result = radv_finalize_cmd_stream(device, cs);
    if (result != VK_SUCCESS)
@@ -10692,6 +10719,8 @@ radv_CmdBeginRendering(VkCommandBuffer commandBuffer, const VkRenderingInfo *pRe
    bool disable_constant_encode_ac01 = false;
 
    assert(!cmd_buffer->state.render.active);
+   if (!cmd_buffer->state.meta.inside_meta_op)
+      radv_split_cmd_stream_if_due(cmd_buffer);
 
    const struct VkSampleLocationsInfoEXT *sample_locs_info =
       vk_find_struct_const(pRenderingInfo->pNext, SAMPLE_LOCATIONS_INFO_EXT);
@@ -11136,6 +11165,9 @@ radv_CmdEndRendering2KHR(VkCommandBuffer commandBuffer, const VkRenderingEndInfo
 
    if (need_resolve)
       radv_cmd_buffer_resolve_rendering(cmd_buffer, &rendering_info);
+
+   if (!cmd_buffer->state.meta.inside_meta_op && !cmd_buffer->state.render.active)
+      radv_split_cmd_stream_if_due(cmd_buffer);
 }
 
 VKAPI_ATTR void VKAPI_CALL
@@ -13961,7 +13993,7 @@ radv_bind_graphics_shaders(struct radv_cmd_buffer *cmd_buffer)
  * kept: the submission after the split starts with the same preamble. State
  * that re-emission does not restore (streamout, conditional rendering, active
  * queries, an inherited render pass) defers the split until it ends. */
-static void
+void
 radv_split_cmd_stream_if_due(struct radv_cmd_buffer *cmd_buffer)
 {
    struct radv_device *device = radv_cmd_buffer_device(cmd_buffer);
@@ -17367,12 +17399,18 @@ radv_barrier(struct radv_cmd_buffer *cmd_buffer, uint32_t dep_count, const VkDep
       }
    }
 
+   const struct radv_physical_device *pdev = radv_device_physical(device);
+   const bool oberon_l2_elide =
+      !pdev->info.is_amdgpu && !pdev->info.cp_sdma_ge_use_system_memory_scope &&
+      p_atomic_read(&radv_ps5_global_l2_elision);
    bool allow_l2_elision = reason != RGP_BARRIER_EXTERNAL_CMD_WAIT_EVENTS &&
                            can_skip_buffer_l2_flushes(device) &&
                            !cmd_buffer->state.rb_noncoherent_dirty;
    if ((all_dst_stages & VK_PIPELINE_STAGE_2_HOST_BIT) ||
-       (all_dst_flags & (VK_ACCESS_2_HOST_READ_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT |
-                         VK_ACCESS_2_INDEX_READ_BIT | VK_ACCESS_2_CONDITIONAL_RENDERING_READ_BIT_EXT)) ||
+       (all_dst_flags & VK_ACCESS_2_HOST_READ_BIT) ||
+       (!oberon_l2_elide &&
+        (all_dst_flags & (VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT |
+                          VK_ACCESS_2_CONDITIONAL_RENDERING_READ_BIT_EXT))) ||
        ((all_dst_stages & ~(VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT | VK_PIPELINE_STAGE_2_NONE)) == 0 &&
         all_dst_flags == 0)) {
       allow_l2_elision = false;

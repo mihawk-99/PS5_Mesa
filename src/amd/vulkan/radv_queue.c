@@ -437,6 +437,7 @@ radv_initialise_task_control_buffer(struct radv_device *device, struct radeon_wi
    ptr[7] = task_draw_ring_va;
    ptr[8] = task_draw_ring_va >> 32;
 
+   radv_buffer_flush_cpu(device->ws, task_rings_bo, 0, 9 * sizeof(uint32_t));
    device->ws->buffer_unmap(device->ws, task_rings_bo, false);
    return VK_SUCCESS;
 }
@@ -745,7 +746,8 @@ radv_emit_graphics(struct radv_device *device, struct radv_cmd_stream *cs)
        * need to prevent drawing lines on internal edges of
        * decomposed primitives (such as quads) with polygon mode = lines.
        */
-      unsigned vertex_reuse_depth = pdev->info.gfx_level >= GFX10_3 ? 30 : 0;
+      unsigned vertex_reuse_depth =
+         (pdev->info.gfx_level >= GFX10_3 && !pdev->info.compiler_info.has_ngg_fully_culled_bug) ? 30 : 0;
       ac_pm4_set_reg(pm4, R_028838_PA_CL_NGG_CNTL,
                      S_028838_INDEX_BUF_EDGE_FLAG_ENA(0) | S_028838_VERTEX_REUSE_DEPTH(vertex_reuse_depth));
    }
@@ -1029,6 +1031,7 @@ radv_update_preamble_cs(struct radv_queue_state *queue, struct radv_device *devi
       radv_fill_shader_rings(device, map, scratch_bo, needs->esgs_ring_size, esgs_ring_bo, needs->gsvs_ring_size,
                              gsvs_ring_bo, tess_rings_bo, task_rings_bo, mesh_scratch_ring_bo, ge_rings_bo);
 
+      radv_buffer_flush_cpu(ws, descriptor_bo, 0, 304);
       ws->buffer_unmap(ws, descriptor_bo, false);
    }
 

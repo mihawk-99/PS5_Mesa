@@ -201,9 +201,14 @@ struct radv_shader *
 radv_shader_create(struct radv_device *device, struct vk_pipeline_cache *cache, const struct radv_shader_binary *binary,
                    bool skip_cache, struct radv_shader_debug_info *dbg)
 {
+   if (!binary)
+      return NULL;
+
    if (radv_is_cache_disabled(&device->compiler_info, cache) || skip_cache || (dbg && dbg->dump_shader)) {
-      struct radv_shader *shader;
+      struct radv_shader *shader = NULL;
       radv_shader_create_uncached(device, binary, false, NULL, dbg, &shader);
+      if (!shader)
+         return NULL;
       /* radv_parse_binary_debug_info() might have been done earlier by radv_shader_dump_asm(). Skip it in that case to
        * avoid memory leaks. */
       if (!dbg || (!dbg->statistics && !dbg->ir_string && !dbg->disasm_string && !dbg->debug_info_count))

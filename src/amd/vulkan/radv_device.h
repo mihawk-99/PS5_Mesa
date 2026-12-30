@@ -321,6 +321,8 @@ struct radv_device {
 
    /* Whether any storage image created on this device has pipe-misaligned metadata. */
    bool has_noncoherent_storage_image;
+   /* Whether any color/depth-stencil attachment created on this device has pipe-misaligned metadata. */
+   bool has_noncoherent_attachment;
 
    struct hash_table *rt_handles;
    simple_mtx_t rt_handles_mtx;

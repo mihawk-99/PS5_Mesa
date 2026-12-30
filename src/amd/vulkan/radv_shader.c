@@ -564,6 +564,7 @@ radv_shader_spirv_to_nir(const struct radv_compiler_info *compiler_info, struct 
          .emit_debug_break = compiler_info->debug.trap_enabled,
          .debug_info = compiler_info->key.nir_debug_info,
          .printf = compiler_info->debug.printf_enabled,
+         .skip_os_break_in_debug_build = true,
          .sampler_descriptor_size = compiler_info->sampler_descriptor_size,
          .sampler_descriptor_alignment = compiler_info->sampler_descriptor_alignment,
          .image_descriptor_size = compiler_info->image_descriptor_size,
@@ -573,6 +574,10 @@ radv_shader_spirv_to_nir(const struct radv_compiler_info *compiler_info, struct 
       };
       nir = spirv_to_nir(spirv, stage->spirv.size / 4, spec, stage->stage, stage->entrypoint, &spirv_options,
                          &compiler_info->nir_options[stage->stage]);
+      if (!nir) {
+         vtn_free_specialization(spec);
+         return NULL;
+      }
       nir->info.internal |= is_internal;
       assert(nir->info.stage == stage->stage);
 
@@ -827,6 +832,12 @@ radv_shader_spirv_to_nir(const struct radv_compiler_info *compiler_info, struct 
 
       NIR_PASS(_, nir, nir_opt_memcpy);
       NIR_PASS(_, nir, nir_opt_deref);
+   } else {
+      /* Tier-0 fast compile still needs SSA conversion and a single lightweight
+       * cleanup pass so ACO avoids un-SSA'd local spills and VGPR/heap blowup.
+       */
+      NIR_PASS(_, nir, nir_lower_vars_to_ssa);
+      radv_optimize_nir_cleanup(nir);
    }
 
    /* We call nir_lower_var_copies() after the first radv_optimize_nir()
@@ -1733,7 +1744,8 @@ radv_precompute_registers_hw_vs(struct radv_device *device, struct radv_shader *
       S_02881C_USE_VTX_VIEWPORT_INDX(info->outinfo.writes_viewport_index) |
       S_02881C_USE_VTX_VRS_RATE(info->outinfo.writes_primitive_shading_rate) |
       S_02881C_VS_OUT_MISC_VEC_ENA(misc_vec_ena) |
-      S_02881C_VS_OUT_MISC_SIDE_BUS_ENA(misc_vec_ena || (pdev->info.gfx_level >= GFX10_3 && num_pos_exports > 1)) |
+      S_02881C_VS_OUT_MISC_SIDE_BUS_ENA(
+         misc_vec_ena || (pdev->info.gfx_level >= GFX10_3 && !pdev->info.compiler_info.has_ngg_fully_culled_bug && num_pos_exports > 1)) |
       S_02881C_VS_OUT_CCDIST0_VEC_ENA((total_mask & 0x0f) != 0) |
       S_02881C_VS_OUT_CCDIST1_VEC_ENA((total_mask & 0xf0) != 0) | total_mask << 8 | clip_dist_mask;
 
@@ -1928,7 +1940,8 @@ radv_precompute_registers_hw_ngg(struct radv_device *device, struct radv_shader 
       S_02881C_USE_VTX_VIEWPORT_INDX(info->outinfo.writes_viewport_index) |
       S_02881C_USE_VTX_VRS_RATE(info->outinfo.writes_primitive_shading_rate) |
       S_02881C_VS_OUT_MISC_VEC_ENA(misc_vec_ena) |
-      S_02881C_VS_OUT_MISC_SIDE_BUS_ENA(misc_vec_ena || (pdev->info.gfx_level >= GFX10_3 && num_pos_exports > 1)) |
+      S_02881C_VS_OUT_MISC_SIDE_BUS_ENA(
+         misc_vec_ena || (pdev->info.gfx_level >= GFX10_3 && !pdev->info.compiler_info.has_ngg_fully_culled_bug && num_pos_exports > 1)) |
       S_02881C_VS_OUT_CCDIST0_VEC_ENA((total_mask & 0x0f) != 0) |
       S_02881C_VS_OUT_CCDIST1_VEC_ENA((total_mask & 0xf0) != 0) | total_mask << 8 | clip_dist_mask;
 
@@ -2955,6 +2968,7 @@ radv_shader_upload(struct radv_device *device, struct radv_shader *shader, const
          return false;
       }
 
+      radv_buffer_flush_cpu(device->ws, submission->bo, 0, shader->code_size);
       if (!radv_shader_dma_submit(device, submission, &shader->upload_seq))
          return false;
    } else {
@@ -2962,6 +2976,8 @@ radv_shader_upload(struct radv_device *device, struct radv_shader *shader, const
 
       if (!radv_shader_binary_upload(device, binary, shader, dest_ptr))
          return false;
+
+      radv_buffer_flush_cpu(device->ws, shader->bo, shader->alloc->offset, shader->alloc->size);
    }
    return true;
 }
@@ -3170,6 +3186,7 @@ radv_shader_reupload(struct radv_device *device, struct radv_shader *shader)
    } else {
       void *dest_ptr = shader->alloc->arena->ptr + shader->alloc->offset;
       memcpy(dest_ptr, shader->code, shader->code_size);
+      radv_buffer_flush_cpu(device->ws, shader->alloc->arena->bo, shader->alloc->offset, shader->code_size);
    }
    return true;
 }
@@ -3197,6 +3214,8 @@ radv_shader_part_binary_upload(struct radv_device *device, const struct radv_sha
    if (device->shader_use_invisible_vram) {
       if (!radv_shader_dma_submit(device, submission, &shader_part->upload_seq))
          return false;
+   } else {
+      radv_buffer_flush_cpu(device->ws, shader_part->alloc->arena->bo, shader_part->alloc->offset, bin->code_size);
    }
 
    return true;
@@ -3446,6 +3465,7 @@ radv_aco_fill_compiler_options(struct aco_compiler_options *aco_info, const stru
                                const struct radv_graphics_state_key *gfx_state, bool should_use_wgp,
                                bool can_dump_shader)
 {
+   memset(aco_info, 0, sizeof(*aco_info));
    aco_info->dump_ir = can_dump_shader && compiler_info->debug.dump_backend_ir;
    aco_info->dump_preoptir = can_dump_shader && compiler_info->debug.dump_preopt_ir;
    aco_info->record_asm = stage_key->keep_executable_info || can_dump_shader;
@@ -3504,8 +3524,8 @@ radv_shader_nir_to_asm(const struct radv_compiler_info *compiler_info, struct ra
    if (false) {
 #endif
    } else {
-      struct aco_shader_info ac_info;
-      struct aco_compiler_options ac_opts;
+      struct aco_shader_info ac_info = {0};
+      struct aco_compiler_options ac_opts = {0};
       radv_aco_fill_compiler_options(&ac_opts, compiler_info, &pl_stage->key, gfx_state, wgp_mode, dump_shader);
       radv_aco_convert_shader_info(&ac_info, info, args, compiler_info);
       aco_compile_shader(&ac_opts, &ac_info, shader_count, shaders, &args->ac, &radv_aco_build_shader_binary,
@@ -3570,7 +3590,7 @@ radv_create_trap_handler_shader(struct radv_device *device)
    struct aco_shader_info ac_info;
    radv_aco_convert_shader_info(&ac_info, &stage.info, &stage.args, &device->compiler_info);
 
-   struct aco_compiler_options ac_opts;
+   struct aco_compiler_options ac_opts = {0};
    bool wgp_mode = radv_should_use_wgp_mode(pdev->info.gfx_level, MESA_SHADER_COMPUTE, &stage.info);
    radv_aco_fill_compiler_options(&ac_opts, &device->compiler_info, &stage_key, NULL, wgp_mode, dump_shader);
 
@@ -3645,8 +3665,8 @@ radv_compile_rt_prolog(struct radv_device *device, struct radv_shader_stage *sta
 
    struct radv_shader_binary *binary = NULL;
    struct radv_shader_stage_key stage_key = {0};
-   struct aco_shader_info ac_info;
-   struct aco_compiler_options ac_opts;
+   struct aco_shader_info ac_info = {0};
+   struct aco_compiler_options ac_opts = {0};
    stage_key.keep_executable_info = keep_shader_info;
    radv_aco_convert_shader_info(&ac_info, &stage->info, &stage->args, compiler_info);
    radv_aco_fill_compiler_options(&ac_opts, compiler_info, &stage_key, NULL, false, dump_shader);
@@ -3709,9 +3729,9 @@ radv_create_vs_prolog(struct radv_device *device, const struct radv_vs_prolog_ke
 
    struct radv_shader_part_binary *binary = NULL;
    struct radv_shader_stage_key stage_key = {0};
-   struct aco_shader_info ac_info;
-   struct aco_vs_prolog_info ac_prolog_info;
-   struct aco_compiler_options ac_opts;
+   struct aco_shader_info ac_info = {0};
+   struct aco_vs_prolog_info ac_prolog_info = {0};
+   struct aco_compiler_options ac_opts = {0};
    stage_key.keep_executable_info = keep_shader_info;
    radv_aco_convert_shader_info(&ac_info, &stage.info, &stage.args, compiler_info);
    radv_aco_fill_compiler_options(&ac_opts, compiler_info, &stage_key, &gfx_state, false, dump_shader);
@@ -3767,9 +3787,9 @@ radv_create_ps_epilog(struct radv_device *device, const struct radv_ps_epilog_ke
 
    struct radv_shader_part_binary *binary = NULL;
    struct radv_shader_stage_key stage_key = {0};
-   struct aco_shader_info ac_info;
+   struct aco_shader_info ac_info = {0};
    struct aco_ps_epilog_info ac_epilog_info = {0};
-   struct aco_compiler_options ac_opts;
+   struct aco_compiler_options ac_opts = {0};
    stage_key.keep_executable_info = keep_shader_info;
    radv_aco_convert_shader_info(&ac_info, &info, &args, compiler_info);
    radv_aco_fill_compiler_options(&ac_opts, compiler_info, &stage_key, NULL, false, dump_shader);

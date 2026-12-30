@@ -655,6 +655,8 @@ radv_rt_spirv_to_nir(const struct radv_compiler_info *compiler_info, struct radv
                      uint32_t *payload_size, uint32_t *hit_attrib_size, struct radv_ray_tracing_stage_info *info)
 {
    stage->nir = radv_shader_spirv_to_nir(compiler_info, stage, NULL, false);
+   if (!stage->nir)
+      return;
 
    NIR_PASS(_, stage->nir, ac_nir_lower_indirect_derefs);
    NIR_PASS(_, stage->nir, nir_lower_vars_to_ssa);
@@ -730,6 +732,10 @@ radv_rt_compile_shaders(struct radv_device *device, struct vk_pipeline_cache *ca
 
       /* precompile the shader */
       radv_rt_spirv_to_nir(&device->compiler_info, stage, &payload_size, &hit_attrib_size, &rt_stages[i].info);
+      if (!stage->nir) {
+         result = vk_error(device, VK_ERROR_OUT_OF_HOST_MEMORY);
+         goto cleanup;
+      }
 
       stage->feedback.duration = os_time_get_nano() - stage_start;
    }

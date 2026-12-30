@@ -434,6 +434,23 @@ construct_value(nir_builder *build,
                                        state, instr);
       }
 
+      /* Elide same-bit-size no-op conversions (e.g. f2f64(a@64), i2i32(a@32))
+       * just like nir_builder does, so bounded algebraic sweeps never leave
+       * redundant identity conversions behind for backend instruction selection.
+       */
+      if (nir_op_infos[op].is_conversion &&
+          nir_alu_type_get_base_type(nir_op_infos[op].output_type) ==
+             nir_op_infos[op].input_types[0] &&
+          nir_src_bit_size(alu->src[0].src) == dst_bit_size) {
+         nir_alu_src val = alu->src[0];
+         nir_instr_free(&alu->instr);
+         if (expr->swizzle >= 0) {
+            uint8_t s = val.swizzle[expr->swizzle];
+            memset(val.swizzle, s, sizeof(val.swizzle));
+         }
+         return val;
+      }
+
       /* Immediately try to constant-fold the expression, in order to allow
        * for more expressions to be matched within a single pass.
        */

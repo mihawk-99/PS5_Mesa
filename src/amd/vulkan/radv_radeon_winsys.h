@@ -240,6 +240,7 @@ struct radeon_winsys {
 
    void (*buffer_destroy)(struct radeon_winsys *ws, struct radeon_winsys_bo *bo);
    void *(*buffer_map)(struct radeon_winsys *ws, struct radeon_winsys_bo *bo, bool use_fixed_addr, void *fixed_addr);
+   void (*buffer_flush_cpu)(struct radeon_winsys *ws, struct radeon_winsys_bo *bo, uint64_t offset, uint64_t size);
 
    VkResult (*buffer_from_ptr)(struct radeon_winsys *ws, void *pointer, uint64_t size, unsigned priority,
                                struct radeon_winsys_bo **out_bo);
@@ -363,6 +364,13 @@ static inline void *
 radv_buffer_map(struct radeon_winsys *ws, struct radeon_winsys_bo *bo)
 {
    return ws->buffer_map(ws, bo, false, NULL);
+}
+
+static inline void
+radv_buffer_flush_cpu(struct radeon_winsys *ws, struct radeon_winsys_bo *bo, uint64_t offset, uint64_t size)
+{
+   if (ws->buffer_flush_cpu && bo && size)
+      ws->buffer_flush_cpu(ws, bo, offset, size);
 }
 
 #endif /* RADV_RADEON_WINSYS_H */

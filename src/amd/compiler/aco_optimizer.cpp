@@ -2098,7 +2098,12 @@ can_eliminate_and_exec(opt_ctx& ctx, Temp tmp, unsigned pass_flags, bool allow_c
 bool
 is_scratch_offset_valid(opt_ctx& ctx, Instruction* instr, int64_t offset0, int64_t offset1)
 {
-   bool negative_unaligned_scratch_offset_bug = ctx.program->gfx_level == GFX10;
+   bool negative_unaligned_scratch_offset_bug =
+      ctx.program->gfx_level == GFX10
+#ifdef RADV_PS5
+      || ctx.program->gfx_level == GFX10_3
+#endif
+      ;
    int32_t min = ctx.program->dev.scratch_global_offset_min;
    int32_t max = ctx.program->dev.scratch_global_offset_max;
 
